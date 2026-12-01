@@ -6216,6 +6216,7 @@ window.deleteRollingMessage = async function(id, memberId) {
 };
 
 const UPDATES=[
+  {version:'v4.22.0',date:'2026.12.01',items:['💸 정산 문구를 사람 중심으로 변경 — 맨 위에 "인당 보낼 금액"만 간단히 보여주고, 아래 "📝 내역"에 "사탕 = 레드버튼(12,600) + 뇌산마을(15,050) + … = 37,150원"처럼 사람마다 어떤 항목이 얼마인지 설명','내역은 "항목별 자세히 / 묶어서 간단히 / 빼기" 중에 고를 수 있고, 예전처럼 "항목 금액 ÷ 인원" 줄도 넣을 수 있음 (고른 방식은 기기에 기억됨)','정산 항목에 "묶음" 칸 추가 — 음료·디저트를 "카페"로 묶는 식으로 간단히 보기에서 합쳐서 표시. 비워두면 "보겜 콜라·보겜 아이스티"처럼 앞 단어가 같은 항목끼리 자동으로 묶임','📋 텍스트로 정산 입력 — 영수증 메모·예전 정산 문구를 대충 붙여넣으면 항목·금액·사람을 알아서 정리 (88200 / 88,200원 / 8.5=8,500원 / 2만, "두개·2잔·x2" 수량, "전원·○○ 빼고", 괄호 속 이름, [카페] 같은 묶음 줄). 기존 항목 뒤에 추가하거나 통째로 바꾸기 선택','✏️ 저장된 정산 수정 — 정산 목록·보기 화면의 "수정"으로 계산기에 다시 불러와서 고친 뒤 저장 (운영진 또는 정산을 만든 사람)']},
   {version:'v4.21.0',date:'2026.12.01',items:['📥 벙 가져오기 (벙 관리 탭 → 가져오기) — 카톡·소모임의 벙 공지나 참석 명단을 복사해서 붙여넣으면 날짜·시간·장소·벙주·참석자를 알아서 찾아서 등록. 오타가 난 이름(예: 박서쥰 → 박서준)도 비슷한 회원으로 찾아주고, "불참" 아래 적힌 이름은 빼고, 처음 보는 닉네임은 누구인지 한 번 골라주면 별명으로 기억해서 다음부터 자동 인식','카톡 단톡방 "대화 내보내기" 파일(휴대폰·PC·아이폰·맥 형식)을 올리면 그 안의 벙 공지·명단을 날짜별로 찾아 한꺼번에 등록 (명단 이어쓰기는 가장 많이 채워진 마지막 명단 사용, 이미 있는 벙은 참석자만 합치기)','소모임처럼 복사가 안 되는 앱은 스크린샷으로 — 휴대폰 기본 글자 인식(아이폰 "텍스트 인식", 갤럭시 "텍스트 추출")으로 복사해 붙여넣거나, 앱에서 캡처 이미지를 골라 바로 글자 인식 (여러 장 가능, 다크 모드 캡처도 지원)','🙋 갈게요 — 예정된 벙에 회원이 직접 "갈게요"를 누르면 참석 예정자로 표시, 운영진은 "갈게요 N명 → 참석자로" 한 번에 반영','✅ 출석 코드 — 벙 당일 벙주·운영진이 4자리 코드를 열면 회원들이 자기 폰에서 코드를 입력해 스스로 출석 체크 (코드 화면에 출석한 사람이 실시간으로 뜸, 끝나면 코드 닫기)','🔒 회원 전용 보호 (회원 명단 탭 → 접근 보호) — 프로필이 연결된 회원만 앱을 쓸 수 있게 하는 보안 규칙 추가. 처음 온 사람은 명단에서 이름을 골라 연결 요청 → 운영진이 승인하면 화면이 자동으로 열림. 회원 목록은 운영진이 앱을 열 때 자동으로 맞춰지고, 한꺼번에 여러 명이 빠지는 실수는 막아둠 (Firebase 콘솔에 규칙을 붙여넣어야 켜짐)','🎁 나의 연말 결산 카드 — 올해 몇 번 왔는지, 출석 순위, 제일 많이 만난 사람, 최애 장소, 받은 상, "나의 KIKU 타입"을 카드 한 장으로. 이미지(1080×1920)로 저장·공유 가능 (프로필·명예의 전당에서)','🎲 노래방 도우미 (놀이터) — 오늘 참가자로 부를 순서 정하기, 룰렛으로 한 명 뽑기, 팀 나누기, "오늘 뭐 부르지?" 곡 뽑기(부를 사람까지 같이 뽑기)','🎤 애창곡(18번) — 내 프로필 수정에서 최대 10곡 등록, 프로필에 표시되고 노래방 도우미 곡 뽑기와 인트로 퀴즈에 사용','🎧 노래 인트로 퀴즈 (놀이터) — 유튜브 링크가 있는 추천곡·애창곡 앞부분을 1~10초만 듣고 맞히기. 혼자 풀기(4지선다, 짧게 들을수록 고득점, 퀴즈 명예의 전당)와 다같이 모드(정답 공개 + 맞힌 사람 점수) 지원, 재생이 막힌 영상은 자동으로 다른 곡으로 교체','📲 홈 화면에 앱으로 설치 (위쪽 "앱 설치") — 주소창 없이 앱처럼 열리고 인터넷이 잠깐 끊겨도 화면이 열림. 아이폰·안드로이드·카톡 브라우저별 설치 방법 안내','📅 캘린더 추가 — 예정 벙을 구글 캘린더에 바로 추가하거나 파일로 받아 아이폰·삼성 캘린더에 추가 (2시간 전 알림 포함), 다가오는 벙을 한 번에 받기도 가능','[버그 수정] 내 프로필을 저장해도 보고 있던 프로필 화면이 바로 바뀌지 않던 문제 수정']},
   {version:'v4.20.0',date:'2026.12.01',items:['🏆 KIKU 어워즈(연말 시상식) 추가 — 명예의 전당 맨 위에서 연도를 골라 "올해의 ~" 상을 확인. 1년 활동 기록으로 신인상·DJ·사진작가·올빼미·떡밥 제조기·주말 전사·퇴근 후 노래방상·번개맨·정모 지킴이·탐험가·컴백상·성장상·인싸상·케미상(짝꿍)·소통왕·칭호 수집가·업적 사냥꾼·꾸준상·불꽃상·벙주상·대상까지 자동으로 뽑음','"🎬 시상식 시작"을 누르면 전체 화면 시상식 모드 — 올해 결산(벙 횟수·연인원·새 식구·가장 뜨거웠던 달·올해의 성지·올해의 노래) 후 상마다 "두구두구" → 발표 → 꽃가루 순서로 하나씩 공개. 화면 터치·→·스페이스로 진행, ←로 이전, 전체 화면 버튼 지원 (빔프로젝터·TV 띄우기용)','"🎁 상 골고루 나누기"(기본 켜짐) — 한 사람이 상을 휩쓸지 않도록 대상 외에는 한 사람당 최대 2개까지, 넘치면 다음 순위에게 돌아감. 동점일 때는 참석 횟수 등으로 순위를 가려 공동 수상이 줄어들도록 함','🗳️ 회원 투표 인기상 — 분위기 메이커·보컬상·리액션 장인·무대 장인·천사상·인기상 (운영진이 부문 추가·수정, 투표 열기/닫기, 결과 공개 여부 설정). 결과는 시상식 모드에서 대상 직전에 발표','"📋 수상 결과"에서 전체 수상자를 한 번에 확인 (스포 방지로 이름을 눌러야 보임, "모두 공개" 가능)','통계 탭에 기간 선택 추가 — 최근 2개월 / 전체 기간 / 연도별 / 월별로 골라보고 ◀ ▶로 이전·다음 달(해) 넘기기. 기간별 최다 인원 벙·가장 많이 간 장소·인기 요일·벙주 왕 하이라이트, 연도를 고르면 월별 막대그래프(누르면 그 달로 이동), 아래 월별 리포트의 달을 눌러도 이동','명예의 전당에도 기간 선택 추가 — 지난 달·다른 달·연도별·역대 기록으로 벙주 왕·참석왕·참여율 TOP 3·연속 참석·벙주 랭킹·월별 MVP·이달의 칭호를 볼 수 있음 (기본은 이번 달, 이번 달에 아직 벙이 없으면 가장 최근 달). 월별 MVP를 누르면 그 달 기록으로 이동, 칭호 최다 수상자 표시','업적이 16개 → 53개로 대폭 추가 — 단계별 출석(10·30·50·100회)·연속 개근(3·5·10연속)·매달 출석(6·12개월)·정모/번개/주말/평일·벙주 단계·마당발/인싸/단짝/탐험가/단골집·새해 첫 벙/송년 벙/크리스마스·게시판/노래 추천·2·3주년, 새 히든 업적(벙 마라톤·하루 두 탕·개척자·단둘이 벙·완벽한 한 달·돌아온 탕아·노래방 출근러)','명예의 전당에 업적 랭킹(희귀한 업적부터 표시)과 📖 업적 도감 추가 — 업적마다 달성 인원과 희귀도(전설·영웅·희귀·일반), 눌러서 달성한 회원 보기. 프로필 업적은 분류별로 묶고 아직 못 딴 업적은 진행도(예: 23/30) 표시','12월·1월에는 대시보드에 KIKU 어워즈 바로가기 표시','통계·명예의 전당·업적·시상은 이미 진행된 벙만 계산 (미리 등록해둔 예정 벙의 참석자가 먼저 업적을 받던 문제 수정)']},
   {version:'v4.19.0',date:'2026.12.01',items:['이상형월드컵 이미지 링크가 엑스박스로 바뀌던 문제 대응 — 링크로 넣은 이미지는 이제 앱 저장소에 복사해서 보관하므로, 원본 사이트에서 사진이 지워지거나 주소가 바뀌어도 계속 보임. 이미 만들어둔 월드컵은 "수정" → "저장"을 한 번 누르면 아직 살아있는 링크 이미지가 모두 보관됨 (일부 사이트는 복사를 막아둬서 링크로만 저장되며, 이 경우 따로 안내)','이상형월드컵 수정 화면에서 라인업 옆 ✏️ 버튼으로 이름·사진·링크를 바로 바꿀 수 있음 — 더 이상 삭제 후 다시 추가할 필요 없고, 투표 기록(승수·우승 횟수)도 그대로 유지. 만들기 화면에서도 같은 방식으로 수정 가능','이미지가 깨진 라인업은 수정 화면에서 빨간색으로 표시되고 "깨진 것만 보기"로 모아볼 수 있음. 목록·플레이·랭킹 화면에서는 엑스박스 대신 "이미지를 불러올 수 없어요" 표시','이미지 링크를 추가할 때 열리지 않는 링크는 바로 알려줌, 다른 사이트에서 퍼가는 것을 막는 일부 사이트 이미지도 보이도록 개선','[버그 수정] 만들기 중 라인업을 삭제하고 임시저장 → 불러오기 후 새로 추가하면 라인업 id가 겹쳐 투표 기록이 엉뚱한 라인업에 쌓일 수 있던 문제 수정','[버그 수정] 수정 화면을 열어둔 사이에 다른 회원이 플레이한 투표 기록이 수정 저장 시 덮어써지던 문제 수정']},
@@ -6410,6 +6411,20 @@ let settlementBungId = null;
 let settlementManualNames = [];
 let settlementTitle = '';
 let settlementPopName = null; // 방금 추가한 참가자 (태그 등장 효과용)
+let settlementEditingId = null;     // 저장된 정산을 수정 중이면 그 id
+let settlementEditingBungId = null; // 수정 시작할 때 연결돼 있던 벙 (벙을 바꾸면 예전 벙의 정산 표시를 지움)
+let settlementNote = '';            // 계산기 위에 띄울 안내 (수정·붙여넣기 결과)
+// 정산 문구 형식 (기기별 기억)
+// detail: item(항목별 자세히) | group(묶어서 간단히) | none(내역 빼기), divide: 항목별 나누기(÷) 줄 포함
+let settlementTextOpts = (() => {
+  const base = { detail:'item', divide:false };
+  try { return { ...base, ...JSON.parse(localStorage.getItem('kiku-settle-text') || '{}') }; } catch (e) { return base; }
+})();
+window.setSettlementTextOpt = function(k, v) {
+  settlementTextOpts[k] = v;
+  try { localStorage.setItem('kiku-settle-text', JSON.stringify(settlementTextOpts)); } catch (e) {}
+  renderSettlementResult();
+};
 
 function settlementParticipants() {
   if (settlementMode === 'bung') {
@@ -6447,6 +6462,7 @@ function defaultSettlementBungId() {
 
 window.openSettlement = function(bungId) {
   if (bungId) { switchTab('settlement'); }
+  settlementEditingId = null; settlementEditingBungId = null; settlementNote = '';
   settlementItems = [];
   settlementMode = 'bung';
   settlementBungId = bungId || defaultSettlementBungId();
@@ -6485,7 +6501,8 @@ function settlementSourceHTML() {
 }
 
 function renderSettlementModal() {
-  openModal(`<div class="modal-title"><i class="ti ti-calculator" style="font-size:17px;vertical-align:-3px;margin-right:4px"></i>모임비 정산 계산기</div>
+  openModal(`<div class="modal-title"><i class="ti ti-calculator" style="font-size:17px;vertical-align:-3px;margin-right:4px"></i>${settlementEditingId ? '정산 수정' : '모임비 정산 계산기'}</div>
+    ${settlementNote ? `<div class="alert alert-info" style="font-size:12px;white-space:pre-line"><i class="ti ti-info-circle"></i><div>${esc(settlementNote)}</div></div>` : ''}
     <div class="flex" style="gap:8px;margin-bottom:12px">
       <button class="btn btn-sm ${settlementMode==='bung'?'btn-primary':''}" onclick="setSettlementMode('bung')">벙 선택</button>
       <button class="btn btn-sm ${settlementMode==='manual'?'btn-primary':''}" onclick="setSettlementMode('manual')">직접 입력</button>
@@ -6493,9 +6510,12 @@ function renderSettlementModal() {
     <div id="settlement-source-area" style="margin-bottom:14px">${settlementSourceHTML()}</div>
     <div style="font-size:13px;font-weight:500;margin-bottom:8px">정산 항목</div>
     <div id="settlement-items-area" style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px"></div>
-    <button class="btn btn-sm" style="margin-bottom:16px" onclick="addSettlementItem()"><i class="ti ti-plus"></i> 항목 추가</button>
+    <div class="flex" style="gap:6px;margin-bottom:16px;flex-wrap:wrap">
+      <button class="btn btn-sm" onclick="addSettlementItem()"><i class="ti ti-plus"></i> 항목 추가</button>
+      <button class="btn btn-sm" onclick="openSettlementPaste()" title="영수증·메모·예전 정산 문구를 붙여넣으면 항목으로 정리"><i class="ti ti-clipboard-text"></i> 텍스트로 입력</button>
+    </div>
     <div id="settlement-result-area"></div>
-    <div class="flex" style="justify-content:flex-end;gap:8px;margin-top:16px"><button class="btn" onclick="closeModal()">닫기</button><button class="btn btn-primary" onclick="saveSettlement()"><i class="ti ti-device-floppy"></i> 저장</button></div>`);
+    <div class="flex" style="justify-content:flex-end;gap:8px;margin-top:16px"><button class="btn" onclick="closeModal()">닫기</button><button class="btn btn-primary" onclick="saveSettlement()"><i class="ti ti-device-floppy"></i> ${settlementEditingId ? '수정 저장' : '저장'}</button></div>`);
   if (settlementItems.length === 0) addSettlementItem();
   else renderSettlementItems();
 }
@@ -6595,7 +6615,7 @@ window.removeSettlementManualName = function(name) {
 
 window.addSettlementItem = function() {
   const participants = settlementParticipants();
-  settlementItems.push({ id: 'it'+Date.now()+Math.random().toString(36).slice(2,6), name:'', amount:0, participants: participants.map(p=>p.key) });
+  settlementItems.push({ id: newSettlementItemId(), name:'', amount:0, group:'', participants: participants.map(p=>p.key) });
   renderSettlementItems();
 }
 
@@ -6649,11 +6669,16 @@ function renderSettlementItems() {
   const area = document.getElementById('settlement-items-area');
   if (!area) return;
   const participants = settlementParticipants();
-  area.innerHTML = settlementItems.map(it => {
+  const autoGroups = settlementGroupMap();
+  const groupNames = [...new Set(settlementItems.map(it => (it.group || '').trim()).filter(Boolean))];
+  area.innerHTML = `<datalist id="settle-group-list">${groupNames.map(g => `<option value="${esc(g)}"></option>`).join('')}</datalist>` + settlementItems.map((it, idx) => {
     const allOn = participants.length > 0 && itemParticipants(it).length === participants.length;
+    const auto = autoGroups.get(it.id);
+    const groupHint = !it.group && auto && auto !== settlementItemLabel(it, idx) ? `묶음: ${auto} (자동)` : '묶음 (선택) 예: 카페';
     return `<div style="border:0.5px solid var(--border);border-radius:var(--radius);padding:12px">
       <div class="settle-item-row">
         <input type="text" class="settle-item-name" placeholder="항목명 (예: 노래방)" value="${esc(it.name)}" oninput="updateSettlementItemField('${it.id}','name',this.value)">
+        <input type="text" class="settle-item-group" placeholder="${esc(groupHint)}" value="${esc(it.group || '')}" list="settle-group-list" title="간단히 보기에서 같은 묶음끼리 합쳐서 보여줘요 (예: 음료들을 카페로)" oninput="updateSettlementItemField('${it.id}','group',this.value)">
         <div class="settle-item-amount-group">
           <input type="text" inputmode="numeric" placeholder="금액" value="${it.amount?it.amount.toLocaleString():''}" style="width:110px;text-align:right" oninput="updateSettlementItemField('${it.id}','amount',this.value)" onblur="formatSettlementAmountInput('${it.id}',this)">
           <span style="font-size:13px;color:var(--text2)">원</span>
@@ -6704,22 +6729,219 @@ function renderSettlementResult() {
     <div style="font-size:12px;color:var(--text3)">총 지출 ${grandTotal.toLocaleString()}원 · 분담 합계 ${sumCheck.toLocaleString()}원${sumCheck!==grandTotal?` (1원 단위 반올림 차이 ${Math.abs(sumCheck-grandTotal).toLocaleString()}원)`:''}</div>
     <div style="margin-top:12px">
       <div class="flex-between" style="margin-bottom:6px"><span style="font-size:13px;font-weight:500">오픈채팅 정산 요청 텍스트</span><button class="btn btn-sm" onclick="copySettlementText(this)"><i class="ti ti-copy"></i> 복사</button></div>
+      <div class="settle-opts">
+        <span>아래 내역</span>
+        ${[['item','항목별 자세히'], ['group','묶어서 간단히'], ['none','빼기']].map(([v, l]) => `<button class="btn btn-sm board-tab ${settlementTextOpts.detail === v ? 'active' : ''}" onclick="setSettlementTextOpt('detail','${v}')">${l}</button>`).join('')}
+        <label><input type="checkbox" ${settlementTextOpts.divide ? 'checked' : ''} onchange="setSettlementTextOpt('divide',this.checked)"> 항목별 나누기(÷) 줄도 넣기</label>
+      </div>
+      ${settlementTextOpts.detail === 'group' ? '<div class="settle-hint" style="margin:-2px 0 8px">항목마다 "묶음"을 적으면 같은 묶음끼리 합쳐서 보여줘요 (예: 음료·디저트를 "카페"로). 비워두면 "보겜 콜라·보겜 아이스티"처럼 앞 단어가 같은 항목끼리 자동으로 묶여요.</div>' : ''}
       <div class="template-box" id="settlement-text">${esc(buildSettlementText())}</div>
     </div>`;
 }
 
-function buildSettlementText() {
+function buildSettlementText(opts = settlementTextOpts) {
   const b = settlementMode === 'bung' ? bungs.find(x=>x.id===settlementBungId) : null;
   const title = b ? `${formatDate(b.date)} ${b.name} 정산 안내` : `${(settlementTitle||'').trim() || '모임비'} 정산 안내`;
   const { totals, participants } = computeSettlementTotals();
-  const itemLines = settlementItems.map((it, idx) => ({it, idx, ps: itemParticipants(it)})).filter(x => x.it.amount && x.ps.length > 0).map(({it, idx, ps}) => {
+  const rows = settlementItems.map((it, idx) => ({ it, idx, ps: itemParticipants(it), label: settlementItemLabel(it, idx) }))
+    .filter(x => x.it.amount && x.ps.length > 0)
+    .map(x => ({ ...x, per: Math.round(x.it.amount / x.ps.length) }));
+  // 1) 맨 위: 인당 보낼 금액만 간단히
+  const totalLines = participants.map(p => `▸ ${p.name}: ${(totals[p.key]||0).toLocaleString()}원`).join('\n');
+  // 2) 아래: 사람마다 어떤 항목이 얼마인지 (간단히: 같은 묶음끼리 합침, 항목 순서대로)
+  let detailBlock = '';
+  if (opts.detail !== 'none') {
+    const groups = settlementGroupMap();
+    const lines = participants.map(p => {
+      const parts = [];
+      rows.filter(r => r.ps.includes(p.key)).forEach(r => {
+        const label = opts.detail === 'group' ? groups.get(r.it.id) : r.label;
+        const hit = parts.find(x => x.label === label);
+        if (hit) hit.amt += r.per; else parts.push({ label, amt: r.per });
+      });
+      const total = (totals[p.key]||0).toLocaleString();
+      if (!parts.length) return `${p.name} = 0원`;
+      if (parts.length === 1) return `${p.name} = ${parts[0].label} ${total}원`;
+      return `${p.name} = ${parts.map(x => `${x.label}(${x.amt.toLocaleString()})`).join(' + ')} = ${total}원`;
+    });
+    detailBlock = `📝 내역\n${lines.join('\n')}`;
+  }
+  // 3) (선택) 항목별 나누기 계산
+  const divideBlock = opts.divide ? `🧾 항목별 계산\n${rows.map(({ it, ps, label, per }) => {
     const names = ps.map(k => participants.find(p=>p.key===k)?.name || k).join(', ');
-    const per = Math.round(it.amount / ps.length);
-    return `${settlementItemLabel(it, idx)} ${it.amount.toLocaleString()}원 ÷ ${ps.length}명 = ${per.toLocaleString()}원 (${names})`;
-  }).join('\n');
-  const personLines = participants.map(p => `▸ ${p.name}: ${(totals[p.key]||0).toLocaleString()}원`).join('\n');
-  return `${title}\n\n${itemLines}\n\n${personLines}\n\n오픈채팅 송금으로 보내주세요!`;
+    return `${label} ${it.amount.toLocaleString()}원 ÷ ${ps.length}명 = ${per.toLocaleString()}원 (${names})`;
+  }).join('\n')}` : '';
+  return [title, `💸 인당 보낼 금액\n${totalLines}`, detailBlock, divideBlock, '오픈채팅 송금으로 보내주세요!'].filter(Boolean).join('\n\n');
 }
+
+// 묶음: 직접 적은 묶음 > 같은 첫 단어로 시작하는 항목이 2개 이상이면 그 첫 단어("보겜 콜라"·"보겜 아이스티" → 보겜) > 항목 이름
+function settlementGroupMap() {
+  const labels = settlementItems.map((it, idx) => settlementItemLabel(it, idx));
+  const first = labels.map(l => { const w = l.split(/\s+/); return w.length > 1 ? w[0] : null; });
+  const map = new Map();
+  settlementItems.forEach((it, idx) => {
+    const own = (it.group || '').trim();
+    const shared = first[idx] && first.filter(f => f === first[idx]).length >= 2 ? first[idx] : null;
+    map.set(it.id, own || shared || labels[idx]);
+  });
+  return map;
+}
+function newSettlementItemId() { return 'it' + Date.now() + Math.random().toString(36).slice(2, 6); }
+
+// ── 정산: 대충 적은 텍스트를 붙여넣으면 항목으로 정리 ──────────────────
+// 한 줄에 항목 하나: "항목 금액 사람들". 금액은 88200 / 88,200원 / 8.5(=8,500원) / 1.2만, 수량은 "두개·2잔·x2",
+// 사람은 이름·별명, "전원/모두/다같이", "○○ 빼고", 괄호 속 이름. 예전 정산 문구(÷ 줄)를 그대로 붙여넣어도 됨.
+// "[카페]"처럼 금액 없는 짧은 줄은 그 아래 항목들의 묶음이 됨. 인당 금액·내역·안내 문구 줄은 건너뜀.
+const SETTLE_KO_NUM = { 한:1, 하나:1, 두:2, 둘:2, 세:3, 셋:3, 네:4, 넷:4, 다섯:5, 여섯:6, 일곱:7, 여덟:8, 아홉:9, 열:10 };
+const SETTLE_ALL_RE = /^(전원|모두|다같이|다|전체|다들|n빵|엔빵|1\/n)$/i;
+function settleMoney(num, unit) {
+  const n = parseFloat(String(num).replace(/,/g, ''));
+  if (!isFinite(n)) return 0;
+  if (/만/.test(unit || '')) return Math.round(n * 10000);
+  if (/천/.test(unit || '')) return Math.round(n * 1000);
+  if (/원/.test(unit || '') || n >= 1000) return Math.round(n);
+  return Math.round(n * 1000); // "8.5", "12" → 천 원 단위로 적은 것
+}
+function parseSettlementPaste(text, isPerson) {
+  const out = { title:'', date:null, items:[], order:[] };
+  let group = '', section = 'items';
+  String(text || '').replace(/\r/g, '').split('\n').forEach(raw => {
+    const line = raw.replace(/^[\s\-•·*▶▷►✔✓☑]+/, '').trim();
+    if (!line) return;
+    // 이 앱이 만든 정산 문구를 다시 붙여넣은 경우: 인당 금액·내역 칸은 결과라서 건너뛰고, 항목별 계산(÷) 칸만 읽음
+    if (/^(💸|📝)/.test(raw.trim()) || /^(인당\s*보낼|내역$)/.test(line)) { section = 'skip'; return; }
+    if (/^🧾/.test(raw.trim()) || /^항목별\s*계산/.test(line)) { section = 'items'; return; }
+    // "▸ 사탕: 37,150원" 줄은 결과라서 건너뛰지만, 사람 순서는 기억해둠
+    const arrow = raw.trim().match(/^▸\s*(.+?)\s*[:：=]/);
+    if (arrow) { out.order.push(arrow[1].trim()); return; }
+    if (section === 'skip' && !/÷/.test(line)) return;
+    if (/^▸/.test(raw.trim()) || /^(오픈채팅|송금|계좌|입금|총\s*지출)/.test(line)) return;
+    if (/정산\s*(안내|요청)?\s*$/.test(line) && !/\d+\s*원/.test(line.replace(/20\d{2}[.\-/]\s*\d{1,2}[.\-/]\s*\d{1,2}/, ''))) {
+      out.title = line.replace(/정산\s*(안내|요청)?\s*$/, '').trim();
+      const dm = line.match(/(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/);
+      if (dm) out.date = validYmd(+dm[1], +dm[2], +dm[3]);
+      return;
+    }
+    // 사람별 결과 줄("사탕 = …", "사탕: 37,150원")은 건너뜀
+    const lead = line.match(/^(.+?)\s*[=:：]\s*(.*)$/);
+    if (lead && !/÷/.test(line) && (isPerson(lead[1].trim()) || (!/\d/.test(lead[1]) && /\(\s*[\d,]+\s*\)|\s\+\s/.test(lead[2])))) return;
+    // 금액이 없는 줄 → 묶음 제목("[카페]", "보겜:", 짧은 단어) 또는 맨 앞이면 정산 제목
+    const hasMoney = /\d/.test(line.replace(/\d+\s*차(?![가-힣])|\d+\s*(차|번째|층)/g, ''));
+    if (!hasMoney && !/(?:^|\s)(한|두|세|네)\s*(개|잔)/.test(line)) {
+      const bracketed = /^[\[【<(].*[\]】>)]$/.test(line) || /[:：]$/.test(line);
+      const g = line.replace(/[\[\]【】<>():：]/g, '').trim();
+      const titleLike = /(정모|벙|번개|정산|모임|KIKU)/i.test(g);
+      if (g && !SETTLE_ALL_RE.test(g) && !isPerson(g) && (bracketed || ([...g].length <= 8 && !(titleLike && !out.items.length)))) group = g;
+      else if (!out.items.length && !out.title) out.title = line;
+      return;
+    }
+    let rest = line, names = null;
+    const pm = rest.match(/\(([^()]*)\)\s*$/);
+    if (pm && /[^\d\s,원명]/.test(pm[1])) { names = pm[1]; rest = rest.slice(0, pm.index).trim(); }
+    rest = rest.replace(/[÷]\s*\d+\s*명.*$/, '').replace(/=\s*[\d,]+\s*원?\s*$/, '').trim();
+    // 수량: 두개, 2잔, x2
+    let qty = 1;
+    const qm = rest.match(/(?:^|\s)(\d+|한|하나|두|둘|세|셋|네|넷|다섯|여섯|일곱|여덟|아홉|열)\s*(개|잔|병|판|인분|그릇|조각|세트|접시)(?=\s|$|,)/) || rest.match(/(?:^|\s)[x×*]\s*(\d+)(?=\s|$)/i);
+    if (qm) { qty = /\d/.test(qm[1]) ? +qm[1] : (SETTLE_KO_NUM[qm[1]] || 1); rest = (rest.slice(0, qm.index) + ' ' + rest.slice(qm.index + qm[0].length)).trim(); }
+    // 금액: 단위(원·만·천)·쉼표·소수점이 있거나 1000 이상인 첫 숫자, 없으면 마지막 숫자
+    // "2차", "3시간"처럼 숫자 바로 뒤에 다른 글자가 붙은 건 금액이 아님
+    const nums = [...rest.matchAll(/([\d][\d,]*(?:\.\d+)?)\s*(만\s*원|만|천\s*원|천|원)?(?![\d가-힣])/g)];
+    if (!nums.length) return;
+    const money = nums.find(m => m[2] || /[,.]/.test(m[1]) || parseFloat(m[1].replace(/,/g, '')) >= 1000) || nums[nums.length - 1];
+    const amount = settleMoney(money[1], money[2]) * qty;
+    if (!amount) return;
+    const name = rest.slice(0, money.index).replace(/[:：\-=]+\s*$/, '').trim();
+    const after = rest.slice(money.index + money[0].length).trim();
+    out.items.push({ name: name || '항목', amount, group, who: [names, after].filter(Boolean).join(', ') });
+  });
+  // "[카페]" 아래에 "보겜 콜라·보겜 아이스티"처럼 앞 단어가 같은 항목들이 이어지면 그건 따로 묶음(보겜)으로 둠
+  const firstWord = n => { const w = n.split(/\s+/); return w.length > 1 ? w[0] : null; };
+  out.items.forEach(it => {
+    const fw = firstWord(it.name);
+    if (it.group && fw && fw !== it.group && out.items.filter(o => firstWord(o.name) === fw).length >= 2) it.group = '';
+  });
+  return out;
+}
+window.openSettlementPaste = function() {
+  const hasItems = settlementItems.some(it => it.amount);
+  openModal(`<div class="modal-title">📋 텍스트로 정산 입력</div>
+    <div style="font-size:12px;color:var(--text2);line-height:1.8;margin-bottom:8px">한 줄에 항목 하나씩 <b>"항목 금액 사람들"</b>로 대충 적거나 붙여넣으면 정리해줘요. 예전 정산 문구도 그대로 붙여넣어도 돼요.</div>
+    <div class="template-box" style="font-size:12px;line-height:1.7;margin-bottom:8px">레드버튼 88200 전원
+뇌산마을 테이블1 59,200원 (Hyeon, 노루, 승범준)
+[카페]
+초코 바스크 치즈케이크 8.5 두개 전원
+아이스티 복숭아 12000 승범준 현
+노래방 연장 2만 김보경 빼고</div>
+    <div class="settle-hint" style="margin:-2px 0 8px">금액: 88200 · 88,200원 · 8.5(=8,500원) · 2만 / 수량: 두개·2잔·x2 / 사람: 이름·별명, 전원, "○○ 빼고" (안 적으면 전원) / [카페]처럼 금액 없는 줄은 아래 항목들의 묶음</div>
+    <textarea id="settle-paste" style="width:100%;min-height:180px;margin-bottom:10px" placeholder="여기에 붙여넣기"></textarea>
+    <div class="flex" style="justify-content:flex-end;gap:8px;flex-wrap:wrap">
+      <button class="btn" onclick="renderSettlementModal()">취소</button>
+      ${hasItems ? `<button class="btn" onclick="applySettlementPaste(false)">기존 항목 뒤에 추가</button>` : ''}
+      <button class="btn btn-primary" onclick="applySettlementPaste(true)">${hasItems ? '항목 새로 바꾸기' : '정리하기'}</button>
+    </div>`);
+  setTimeout(() => document.getElementById('settle-paste')?.focus(), 50);
+};
+window.applySettlementPaste = function(replace, textArg) {
+  const text = textArg != null ? textArg : (document.getElementById('settle-paste')?.value || '');
+  if (!text.trim()) { alert('붙여넣은 내용이 없어요.'); return; }
+  const personKey = name => {
+    const k = normName(name);
+    if (!k) return null;
+    const ps = settlementParticipants();
+    const hit = ps.find(p => normName(p.name) === k);
+    if (hit) return hit.name;
+    const r = resolveMemberInput(name);
+    return r.member ? r.member.name : null;
+  };
+  const parsed = parseSettlementPaste(text, n => !!personKey(n));
+  if (!parsed.items.length) { alert('금액이 적힌 항목을 찾지 못했어요. "항목 금액 사람들" 형식으로 한 줄씩 적어주세요.'); return; }
+  // 제목에 날짜가 있고 그날 벙이 있으면 그 벙으로
+  if (settlementMode === 'bung' && parsed.date) { const b = bungs.find(x => x.date === parsed.date); if (b && b.id !== settlementBungId) settlementBungId = b.id; }
+  if (settlementMode === 'manual' && parsed.title && !settlementTitle) settlementTitle = parsed.title;
+  // 각 항목의 사람 해석
+  const notes = [], unknown = new Set(), notInBung = new Set(), defaulted = [];
+  const resolved = parsed.items.map(it => {
+    const tokens = it.who.split(/[,，、/·\s]+/).map(t => t.replace(/(님|씨)$/, '').trim()).filter(Boolean);
+    let all = !tokens.length, except = false;
+    const named = [];
+    tokens.forEach(t => {
+      if (SETTLE_ALL_RE.test(t)) { all = true; return; }
+      if (/^(빼고|제외|빼구|말고)$/.test(t)) { except = true; return; }
+      const m = t.match(/^(.+?)(빼고|제외|말고)$/);
+      if (m) { except = true; t = m[1]; }
+      const nm = personKey(t);
+      if (nm) named.push(nm);
+      else if (/[가-힣A-Za-z]/.test(t) && !/^\d/.test(t) && !/^(명|원|각|씩|인당)$/.test(t)) { named.push(t); unknown.add(t); }
+    });
+    if (!tokens.length) defaulted.push(it.name);
+    return { ...it, all: all || except, except: except ? named : [], named: except ? [] : named };
+  });
+  // 직접 입력: 처음 보는 이름은 게스트로 추가 / 벙 선택: 벙 참석자가 아닌 이름은 빠짐
+  if (settlementMode === 'manual') {
+    // 붙여넣은 글에 "▸ 이름: 금액" 줄이 있으면 그 순서대로 참가자를 넣음
+    const seen = resolved.flatMap(it => it.named.concat(it.except));
+    const ordered = [...parsed.order.map(n => personKey(n) || n).filter(n => seen.includes(n)), ...seen];
+    ordered.forEach(n => { if (!settlementManualNames.includes(n)) settlementManualNames.push(n); });
+  }
+  const ps = settlementParticipants();
+  const keyOf = n => ps.find(p => p.name === n)?.key;
+  const newItems = resolved.map(it => {
+    let keys;
+    if (it.all) keys = ps.map(p => p.key).filter(k => !it.except.some(n => keyOf(n) === k));
+    else keys = it.named.map(n => { const k = keyOf(n); if (!k) notInBung.add(n); return k; }).filter(Boolean);
+    return { id:newSettlementItemId(), name:it.name, amount:it.amount, group:it.group || '', participants:[...new Set(keys)] };
+  });
+  settlementItems = replace ? newItems : [...settlementItems.filter(it => it.amount || it.name), ...newItems];
+  const total = newItems.reduce((s, it) => s + it.amount, 0);
+  notes.push(`항목 ${newItems.length}개를 만들었어요 · 합계 ${total.toLocaleString()}원`);
+  if (settlementMode === 'manual' && unknown.size) notes.push(`회원 명단에 없는 이름은 게스트로 넣었어요: ${[...unknown].join(', ')}`);
+  if (settlementMode === 'bung' && notInBung.size) notes.push(`벙 참석자 명단에 없어서 뺀 이름: ${[...notInBung].join(', ')} — 벙 참석자에 추가하거나 "직접 입력"으로 바꿔서 다시 넣어주세요`);
+  if (defaulted.length) notes.push(`사람이 안 적힌 항목은 전원으로 넣었어요: ${defaulted.slice(0, 5).join(', ')}${defaulted.length > 5 ? ' …' : ''}`);
+  const empty = newItems.filter(it => !it.participants.length).map(it => it.name);
+  if (empty.length) notes.push(`⚠️ 참여자를 못 찾은 항목: ${empty.join(', ')} — 아래에서 체크해주세요`);
+  settlementNote = notes.join('\n');
+  renderSettlementModal();
+};
 
 window.copySettlementText = function(btn) {
   copyText(document.getElementById('settlement-text').innerText, btn);
@@ -6736,13 +6958,27 @@ window.saveSettlement = async function() {
     bungId: b ? b.id : null,
     title: b ? b.name : ((settlementTitle||'').trim() || '직접 입력 정산'),
     date: b ? b.date : todayStr(),
-    items: validItems.map(({it, idx, ps}) => ({name: settlementItemLabel(it, idx), amount: it.amount, participants: ps})),
+    items: validItems.map(({it, idx, ps}) => ({name: settlementItemLabel(it, idx), amount: it.amount, group: (it.group || '').trim(), participants: ps})),
     participants,
     totals,
     grandTotal,
     text: buildSettlementText(),
-    createdAt: serverTimestamp()
   };
+  if (settlementEditingId) {
+    const id = settlementEditingId;
+    await updateDoc(doc(db, 'settlements', id), { ...data, updatedAt: serverTimestamp() });
+    // 다른 벙으로 바꿨으면 예전 벙에 붙어 있던 "정산완료" 표시를 지움
+    const prev = settlementEditingBungId && settlementEditingBungId !== (b ? b.id : null) ? bungs.find(x => x.id === settlementEditingBungId) : null;
+    if (prev && prev.settlement && prev.settlement.settlementId === id) await updateDoc(doc(db, 'bungs', prev.id), { settlement: null });
+    if (b) await updateDoc(doc(db, 'bungs', b.id), { settlement: { settlementId: id, grandTotal } });
+    settlementEditingId = null; settlementEditingBungId = null; settlementNote = '';
+    closeModal();
+    toast(`정산을 수정했어요 · 총 ${grandTotal.toLocaleString()}원`);
+    if (currentTab === 'settlement') renderSettlementList();
+    return;
+  }
+  data.createdByUid = currentUser ? currentUser.uid : null;
+  data.createdAt = serverTimestamp();
   const ref = await addDoc(collection(db, 'settlements'), data);
   if (b) await updateDoc(doc(db, 'bungs', b.id), { settlement: { settlementId: ref.id, grandTotal } });
   closeModal();
@@ -6761,6 +6997,7 @@ function renderSettlementList() {
         <div class="flex" style="min-width:0;flex:1;flex-wrap:wrap"><strong>${esc(s.title)}</strong><span style="font-size:12px;color:var(--text2)">${formatDate(s.date)}</span></div>
         <div class="flex" style="gap:4px;flex-shrink:0">
           <button class="btn btn-sm" onclick="viewSettlement('${s.id}')"><i class="ti ti-eye"></i> 보기</button>
+          ${canEditSettlement(s) ? `<button class="btn btn-sm" onclick="editSettlement('${s.id}')"><i class="ti ti-edit"></i> 수정</button>` : ''}
           <button class="btn btn-sm btn-danger edit-only" onclick="deleteSettlement('${s.id}','${s.bungId||''}')"><i class="ti ti-trash"></i></button>
         </div>
       </div>
@@ -6777,8 +7014,42 @@ window.viewSettlement = async function(id) {
     <div class="template-box" style="margin-bottom:16px">${esc(s.text)}</div>
     <div class="flex" style="justify-content:flex-end;gap:8px">
       <button class="btn" onclick="closeModal()">닫기</button>
+      ${canEditSettlement(s) ? `<button class="btn" onclick="editSettlement('${id}')"><i class="ti ti-edit"></i> 수정</button>` : ''}
       <button class="btn btn-primary" onclick="copyViewedSettlement(this)" data-text="${encodeURIComponent(s.text||'')}"><i class="ti ti-copy"></i> 복사</button>
     </div>`);
+};
+
+// 운영진, 또는 정산을 만든 사람만 수정 가능 (예전에 저장된 정산은 만든 사람 기록이 없어서 운영진만)
+function canEditSettlement(s) { return isAdmin || (!!currentUser && !!s.createdByUid && s.createdByUid === currentUser.uid); }
+// 저장된 정산을 계산기로 다시 불러와서 수정
+window.editSettlement = async function(id) {
+  const snap = await getDoc(doc(db, 'settlements', id));
+  if (!snap.exists()) { alert('정산 내역을 찾을 수 없어요.'); return; }
+  const s = snap.data();
+  if (!canEditSettlement(s)) { alert('운영진이나 정산을 만든 사람만 수정할 수 있어요.'); return; }
+  settlementEditingId = id;
+  settlementEditingBungId = s.bungId || null;
+  settlementNote = '';
+  settlementPopName = null;
+  const savedPs = s.participants || [];
+  const b = s.mode !== 'manual' && s.bungId ? bungs.find(x => x.id === s.bungId) : null;
+  if (b) {
+    settlementMode = 'bung'; settlementBungId = b.id; settlementTitle = ''; settlementManualNames = [];
+    settlementItems = (s.items || []).map(it => ({ id:newSettlementItemId(), name:it.name || '', amount:it.amount || 0, group:it.group || '', participants:[...(it.participants || [])] }));
+    const now = new Set(b.attendees || []);
+    const gone = savedPs.filter(p => !now.has(p.key)).map(p => p.name);
+    if (gone.length) settlementNote = `정산할 때 있던 ${gone.join(', ')}님이 지금 벙 참석자 명단에 없어서 항목에서 빠졌어요. 다시 넣으려면 벙 참석자에 추가하거나 "직접 입력"으로 바꿔주세요.`;
+  } else {
+    // 직접 입력 정산 (또는 벙이 삭제된 정산): 참가자 이름 그대로 불러옴
+    const nameOf = k => savedPs.find(p => p.key === k)?.name || k;
+    settlementMode = 'manual'; settlementBungId = null;
+    settlementTitle = s.title === '직접 입력 정산' ? '' : (s.title || '');
+    settlementManualNames = savedPs.map(p => p.name);
+    settlementItems = (s.items || []).map(it => ({ id:newSettlementItemId(), name:it.name || '', amount:it.amount || 0, group:it.group || '', participants:(it.participants || []).map(nameOf) }));
+    if (s.mode !== 'manual') settlementNote = '연결된 벙이 삭제돼서 "직접 입력" 정산으로 불러왔어요.';
+  }
+  if (currentTab !== 'settlement') switchTab('settlement');
+  renderSettlementModal();
 };
 
 window.copyViewedSettlement = function(btn) {
