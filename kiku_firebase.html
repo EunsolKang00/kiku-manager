@@ -4,6 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>KIKU 회원 관리</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#f0efe9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1c1a" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="KIKU">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎤</text></svg>">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
 <script>
@@ -569,6 +577,7 @@ body.cer-open{overflow:hidden}
         <span style="font-size:12px;color:var(--text2)" id="sync-status">연결 중...</span>
       </div>
       <div class="flex" style="gap:6px;flex-wrap:wrap">
+        <button class="btn btn-sm" id="install-btn" onclick="openInstallGuide()" title="홈 화면에 앱으로 설치"><i class="ti ti-device-mobile-down"></i> 앱 설치</button>
         <button class="btn btn-sm" onclick="toggleTheme()" id="theme-btn"><i class="ti ti-moon" id="theme-icon"></i></button>
         <button class="btn btn-sm btn-warn edit-only" onclick="exportBackup()"><i class="ti ti-download"></i> 백업</button>
         <button class="btn btn-sm btn-danger" id="auth-action-btn" onclick="signOut()"><i class="ti ti-logout"></i> 로그아웃</button>

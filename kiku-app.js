@@ -2083,6 +2083,8 @@ function bungActionsHtml(b, opts = {}) {
     parts.push(attended ? `<span class="badge badge-safe">✅ 출석 완료</span>`
       : `<button class="btn btn-sm ${iGo ? '' : 'btn-primary'}" onclick="toggleRsvp('${b.id}')">${iGo ? '갈게요 취소' : '🙋 갈게요'}</button>`);
   }
+  if (upcoming && !opts.hero) parts.push(`<button class="btn btn-sm" onclick="openCalendarAdd('${b.id}')" title="내 캘린더에 추가">📅 캘린더</button>`);
+  if (upcoming && opts.hero) parts.push(`<button class="btn btn-sm" onclick="openCalendarAdd('${b.id}')" title="내 캘린더에 추가">📅</button>`);
   if (open && currentUser && !attended) parts.push(`<button class="btn btn-sm btn-primary rsvp-pulse" onclick="openCheckinPrompt('${b.id}')">✅ 출석 체크</button>`);
   if (isToday && canManageBung(b)) parts.push(`<button class="btn btn-sm" onclick="openCheckinCode('${b.id}')">🔑 ${open ? '출석 코드 보기' : '출석 코드 열기'}</button>`);
   if (isAdmin && !opts.hero && notApplied.length && (b.date <= today)) parts.push(`<button class="btn btn-sm" onclick="applyRsvpToAttendees('${b.id}')" title="갈게요를 누른 회원을 참석자로 넣기">갈게요 ${notApplied.length}명 → 참석자로</button>`);
@@ -7111,3 +7113,99 @@ function initTheme(){
 ['addNotice','editNotice','addPost','editPost','addComment','addMember','editMember','saveAliases','saveAliasManager',
  'addBung','editBung','deleteBung','deleteMember','saveSettlement','submitRollingMessage','addPlaylistSong',
  'requestProfileLink','saveMyProfile','saveRole','doReset','markGhostCycleDone','undoGhostCycleDone'].forEach(guardAction);
+
+// ── 홈 화면에 앱으로 설치 (PWA) ─────────────────────────────────────────
+let _installPrompt = null;
+function isStandalone() { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; }
+function updateInstallButton() {
+  const b = document.getElementById('install-btn');
+  if (b) b.style.display = isStandalone() ? 'none' : '';
+}
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); _installPrompt = e; updateInstallButton(); });
+window.addEventListener('appinstalled', () => { _installPrompt = null; updateInstallButton(); toast('홈 화면에 KIKU 앱을 설치했어요 🎤'); });
+window.openInstallGuide = async function() {
+  if (_installPrompt) {
+    _installPrompt.prompt();
+    try { await _installPrompt.userChoice; } catch (e) {}
+    _installPrompt = null;
+    return;
+  }
+  const ua = navigator.userAgent;
+  const inApp = /KAKAOTALK|NAVER|Instagram|FBAN|FBAV|Line\//i.test(ua);
+  const ios = /iPhone|iPad|iPod/i.test(ua);
+  const steps = inApp
+    ? `<b>카카오톡 등 앱 안의 브라우저에서는 설치가 안 돼요.</b><br>오른쪽 아래(또는 위) <b>⋮ / 공유</b> 버튼 → <b>"다른 브라우저로 열기"</b>(아이폰은 Safari, 안드로이드는 Chrome)로 연 다음 다시 이 버튼을 눌러주세요.`
+    : ios
+      ? `1. Safari 아래쪽 <b>공유 버튼(□↑)</b>을 눌러요<br>2. 목록에서 <b>"홈 화면에 추가"</b>를 골라요<br>3. 오른쪽 위 <b>추가</b>를 누르면 끝!<br><span style="color:var(--text3)">※ 아이폰은 Safari에서만 설치할 수 있어요</span>`
+      : `1. 브라우저 오른쪽 위 <b>⋮ 메뉴</b>를 눌러요<br>2. <b>"앱 설치"</b> 또는 <b>"홈 화면에 추가"</b>를 골라요<br><span style="color:var(--text3)">※ 메뉴에 없으면 Chrome·삼성 인터넷에서 열어주세요</span>`;
+  openModal(`<div class="modal-title">📲 홈 화면에 KIKU 앱 설치</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">설치하면 주소창 없이 앱처럼 열리고, 아이콘을 눌러 바로 들어올 수 있어요.</div>
+    <div style="font-size:14px;line-height:2;background:var(--bg2);border-radius:var(--radius);padding:12px 14px;margin-bottom:14px">${steps}</div>
+    <div class="flex" style="justify-content:flex-end"><button class="btn" onclick="closeModal()">닫기</button></div>`);
+};
+updateInstallButton();
+
+// ── 벙을 내 캘린더에 추가 ────────────────────────────────────────────────
+// 시간은 한국 시간 기준. 시간이 적혀 있으면 3시간짜리 일정, 없으면 하루 종일 일정.
+function bungEventTimes(b) {
+  const t = parseTimeText(b.time);
+  const [y, mo, d] = b.date.split('-').map(Number);
+  if (!t) return { allDay:true, start:new Date(Date.UTC(y, mo - 1, d)), end:new Date(Date.UTC(y, mo - 1, d + 1)) };
+  const start = new Date(Date.UTC(y, mo - 1, d, t.h - 9, t.m)); // KST = UTC+9
+  return { allDay:false, start, end:new Date(start.getTime() + 3 * 3600 * 1000) };
+}
+const icsDate = dt => dt.toISOString().slice(0, 10).replace(/-/g, '');
+const icsUtc = dt => dt.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+function bungEventDesc(b) {
+  const host = b.hostId ? members.find(m => m.id === b.hostId) : null;
+  return [`KIKU ${b.type || '벙'}`, host ? `벙주: ${host.name}` : '', b.topic ? `주제: ${b.topic}` : '', b.memo || ''].filter(Boolean).join('\n');
+}
+function googleCalendarUrl(b) {
+  const ev = bungEventTimes(b);
+  const dates = ev.allDay ? `${icsDate(ev.start)}/${icsDate(ev.end)}` : `${icsUtc(ev.start)}/${icsUtc(ev.end)}`;
+  const q = new URLSearchParams({ action:'TEMPLATE', text:`🎤 ${b.name}`, dates, details:bungEventDesc(b), location:b.place || '', ctz:'Asia/Seoul' });
+  return `https://calendar.google.com/calendar/render?${q}`;
+}
+function bungsToIcs(list) {
+  const escTxt = s => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  const now = icsUtc(new Date());
+  const events = list.map(b => {
+    const ev = bungEventTimes(b);
+    return ['BEGIN:VEVENT', `UID:bung-${b.id}@kiku-manager`, `DTSTAMP:${now}`,
+      ev.allDay ? `DTSTART;VALUE=DATE:${icsDate(ev.start)}` : `DTSTART:${icsUtc(ev.start)}`,
+      ev.allDay ? `DTEND;VALUE=DATE:${icsDate(ev.end)}` : `DTEND:${icsUtc(ev.end)}`,
+      `SUMMARY:${escTxt('🎤 ' + b.name)}`, b.place ? `LOCATION:${escTxt(b.place)}` : '', `DESCRIPTION:${escTxt(bungEventDesc(b))}`,
+      'BEGIN:VALARM', 'TRIGGER:-PT2H', 'ACTION:DISPLAY', `DESCRIPTION:${escTxt(b.name)}`, 'END:VALARM', 'END:VEVENT'].filter(Boolean).join('\r\n');
+  });
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//KIKU//Manager//KO', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:KIKU 벙', ...events, 'END:VCALENDAR'].join('\r\n');
+}
+function downloadIcs(list, filename) {
+  const blob = new Blob([bungsToIcs(list)], { type:'text/calendar;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = filename; a.style.display = 'none';
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+}
+window.openCalendarAdd = function(id) {
+  const b = bungs.find(x => x.id === id);
+  if (!b) return;
+  const upcoming = bungs.filter(x => x.date >= todayStr()).sort((a, c) => a.date.localeCompare(c.date));
+  const ev = bungEventTimes(b);
+  openModal(`<div class="modal-title">📅 캘린더에 추가 · ${esc(b.name)}</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:14px">${formatDate(b.date)} ${ev.allDay ? '(하루 종일 — 시간이 적혀 있지 않아요)' : esc(b.time)}${b.place ? ` · ${esc(b.place)}` : ''} · 2시간 전 알림</div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+      <a class="btn btn-primary" style="justify-content:center" href="${esc(googleCalendarUrl(b))}" target="_blank" rel="noopener"><i class="ti ti-brand-google"></i> 구글 캘린더에 추가</a>
+      <button class="btn" style="justify-content:center" onclick="downloadBungIcs('${b.id}')"><i class="ti ti-calendar-plus"></i> 아이폰·삼성 캘린더 등 (파일로 받기)</button>
+      ${upcoming.length > 1 ? `<button class="btn" style="justify-content:center" onclick="downloadUpcomingIcs()"><i class="ti ti-calendar-event"></i> 다가오는 벙 ${upcoming.length}개 한 번에 받기</button>` : ''}
+    </div>
+    <div class="settle-hint" style="margin-bottom:12px">파일로 받으면 휴대폰이 "캘린더에 추가할까요?"라고 물어봐요. 카카오톡 안에서는 파일 받기가 안 될 수 있으니 브라우저로 열어주세요.</div>
+    <div class="flex" style="justify-content:flex-end"><button class="btn" onclick="closeModal()">닫기</button></div>`);
+};
+window.downloadBungIcs = function(id) { const b = bungs.find(x => x.id === id); if (b) { downloadIcs([b], `KIKU_${b.date}.ics`); toast('캘린더 파일을 받았어요'); } };
+window.downloadUpcomingIcs = function() {
+  const list = bungs.filter(x => x.date >= todayStr()).sort((a, c) => a.date.localeCompare(c.date));
+  if (list.length) { downloadIcs(list, 'KIKU_다가오는_벙.ics'); toast(`벙 ${list.length}개를 캘린더 파일로 받았어요`); }
+};
