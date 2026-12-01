@@ -3999,6 +3999,7 @@ function renderYearAwardsBanner() {
       <select onchange="setAwardsYear(this.value)" aria-label="시상 연도">${awardYears().map(v => `<option value="${v}"${v===y?' selected':''}>${v}년</option>`).join('')}</select>
       <button class="btn btn-sm awards-btn-main" onclick="openAwardsCeremony(${y})" ${recap?'':'disabled'}>🎬 시상식 시작</button>
       <button class="btn btn-sm awards-btn" onclick="openAwardsResults(${y})" ${recap?'':'disabled'}>📋 수상 결과</button>
+      <button class="btn btn-sm awards-btn" onclick="openYearRecap('',${y})">🎁 나의 결산 카드</button>
       <button class="btn btn-sm awards-btn" onclick="openAwardVote(${y})">🗳️ 인기상 투표</button>
       ${isAdmin?`<button class="btn btn-sm awards-btn" onclick="openAwardVoteAdmin(${y})">⚙️ 투표 관리</button>`:''}
     </div>
@@ -4045,6 +4046,178 @@ function awardsGridHtml(list, heading) {
       ${a.note?`<div style="font-size:11px;color:var(--text2)">${esc(a.note)}</div>`:''}
     </div>`).join('')}</div>`;
 }
+
+
+// ── 나의 연말 결산 카드 ────────────────────────────────────────────────
+// 한 해 동안의 내 KIKU 기록을 카드 한 장으로. 이미지(1080×1920)로 저장해서 카톡·인스타 스토리에 공유 가능.
+function calcMemberYearRecap(m, year) {
+  const y = String(year);
+  const yb = heldBungsSorted().filter(b => b.date.startsWith(y + '-'));
+  if (!yb.length) return null;
+  const att = yb.filter(b => (b.attendees||[]).includes(m.id));
+  const counts = members.map(x => yb.filter(b => (b.attendees||[]).includes(x.id)).length);
+  const mine = att.length;
+  const rank = 1 + counts.filter(c => c > mine).length;
+  const active = counts.filter(c => c > 0).length;
+  let streak = 0, cur = 0;
+  yb.forEach(b => { if ((b.attendees||[]).includes(m.id)) { cur++; streak = Math.max(streak, cur); } else cur = 0; });
+  const perMonth = {};
+  att.forEach(b => { const k = +b.date.slice(5,7); perMonth[k] = (perMonth[k]||0) + 1; });
+  const favMonth = Object.keys(perMonth).sort((a,b) => perMonth[b] - perMonth[a])[0];
+  const co = {};
+  att.forEach(b => (b.attendees||[]).forEach(o => { if (o !== m.id && members.some(x => x.id === o)) co[o] = (co[o]||0) + 1; }));
+  const friends = Object.entries(co).sort((a,b) => b[1] - a[1]).slice(0, 3).map(([id, c]) => ({ m: members.find(x => x.id === id), count: c }));
+  const hl = periodHighlights(att);
+  const weekend = att.filter(b => { const d = parseDateStr(b.date).getDay(); return d === 0 || d === 6; }).length;
+  const bungae = att.filter(b => b.type === '번개').length;
+  const hosted = yb.filter(b => b.hostId === m.id).length;
+  const myPosts = m.linkedUid ? posts.filter(p => p.authorUid === m.linkedUid && !p.anonymous && postDate(p)?.getFullYear() === +y) : [];
+  const songs = myPosts.filter(p => p.type === 'song' && p.songName);
+  const joinedThisYear = (m.joinDate||'').startsWith(y + '-');
+  const awards = calcYearAwards(+y).filter(a => a.winners.some(w => w.who.m?.id === m.id || (w.who.ms || []).some(x => x.id === m.id)));
+  const achv = getAchievements(m).filter(a => a.unlocked).length;
+  // 나의 KIKU 타입 (재미용)
+  const share = v => mine ? v / mine : 0;
+  const type =
+    mine === 0 ? { icon:'🌙', label:'숨은 고수', desc:'올해는 잠깐 쉬어갔지만, 내년엔 무대 위에서!' } :
+    joinedThisYear && mine >= 3 ? { icon:'🌱', label:'쑥쑥 크는 새싹', desc:'올해 들어와서 벌써 이만큼! 내년이 더 기대돼요' } :
+    mine / yb.length >= 0.6 ? { icon:'🔥', label:'개근 장인', desc:'KIKU 벙의 절반 이상에 출석한 진정한 기둥' } :
+    hosted >= 3 ? { icon:'👑', label:'벙 만드는 사람', desc:'벙을 열어서 모두를 모이게 한 고마운 사람' } :
+    share(bungae) >= 0.75 && mine >= 4 ? { icon:'⚡', label:'번개형 인간', desc:'번개 공지만 뜨면 제일 먼저 달려오는 타입' } :
+    share(weekend) >= 0.6 && mine >= 4 ? { icon:'🌈', label:'주말 히어로', desc:'주말은 무조건 노래방에서' } :
+    share(mine - weekend) >= 0.75 && mine >= 4 ? { icon:'💼', label:'퇴근길 가수', desc:'평일 저녁의 스트레스는 마이크로 푸는 타입' } :
+    Object.keys(co).length >= 15 ? { icon:'🤝', label:'인싸 오브 인싸', desc:`올해 ${Object.keys(co).length}명과 함께 노래했어요` } :
+    songs.length >= 3 ? { icon:'🎧', label:'걸어다니는 플레이리스트', desc:'추천곡으로 KIKU의 선곡을 책임진 사람' } :
+    { icon:'🎤', label:'KIKU의 목소리', desc:'함께해서 더 즐거웠던 한 해' };
+  return {
+    year:+y, m, total:yb.length, attended:mine, rank, active, topPct: mine ? Math.max(1, Math.round(rank / Math.max(active, 1) * 100)) : null,
+    months:Object.keys(perMonth).length, favMonth: favMonth ? { month:+favMonth, count:perMonth[favMonth] } : null,
+    streak, hosted, friends, topPlace:hl.topPlace, topDow:hl.topDow, first:att[0]?.date || null, last:att[att.length-1]?.date || null,
+    songs:songs.length, posts:myPosts.length, awards, achv, type, joinedThisYear,
+  };
+}
+
+window.openYearRecap = function(memberId, year) {
+  const y = +(year || awardsYear || defaultAwardsYear());
+  const m = members.find(x => x.id === memberId) || getMyMember();
+  if (!m) { if (currentUser) { if (confirm('내 결산을 보려면 먼저 프로필을 연결해야 해요. 지금 연결할까요?')) openLinkProfileModal(); } else requireLogin('로그인 후 볼 수 있어요.'); return; }
+  const r = calcMemberYearRecap(m, y);
+  if (!r) { alert(`${y}년에는 벙 기록이 없어요.`); return; }
+  const years = awardYears();
+  openModal(`<div class="modal-title">🎁 ${esc(m.name)}의 ${y} KIKU 결산</div>
+    ${years.length > 1 ? `<div class="flex" style="gap:6px;margin-bottom:10px;flex-wrap:wrap">${years.map(v => `<button class="btn btn-sm board-tab ${v===y?'active':''}" onclick="openYearRecap('${m.id}',${v})">${v}년</button>`).join('')}</div>` : ''}
+    ${yearRecapCardHtml(r)}
+    <div class="flex" style="justify-content:flex-end;gap:8px;margin-top:12px;flex-wrap:wrap">
+      <button class="btn" onclick="closeModal()">닫기</button>
+      <button class="btn btn-primary" id="recap-save-btn" onclick="saveYearRecapImage('${m.id}',${y})"><i class="ti ti-download"></i> 이미지로 저장·공유</button>
+    </div>`);
+};
+
+function yearRecapCardHtml(r) {
+  const fr = r.friends.filter(f => f.m);
+  return `<div class="wrap-card">
+    <div class="wrap-kicker">KIKU ${r.year} 결산</div>
+    <div class="wrap-name">${esc(r.m.name)}</div>
+    <div class="wrap-big"><b>${r.attended}</b><span>번 벙에 나왔어요</span></div>
+    <div class="wrap-sub">${r.attended ? `올해 벙 ${r.total}번 중 ${Math.round(r.attended / r.total * 100)}% · 출석 ${r.rank}위${r.topPct ? ` (상위 ${r.topPct}%)` : ''}` : `올해 벙은 ${r.total}번 있었어요`}</div>
+    <div class="wrap-type"><span>${r.type.icon}</span><div><b>${esc(r.type.label)}</b><small>${esc(r.type.desc)}</small></div></div>
+    <div class="wrap-grid">
+      <div><b>${r.months}</b><span>개월 출석</span></div>
+      <div><b>${r.streak}</b><span>연속 최고</span></div>
+      <div><b>${r.hosted}</b><span>번 벙주</span></div>
+      <div><b>${r.achv}</b><span>개 업적</span></div>
+    </div>
+    ${fr.length ? `<div class="wrap-sec">🤝 제일 많이 만난 사람</div><div class="wrap-friends">${fr.map((f, i) => `<div>${['🥇','🥈','🥉'][i]} <b>${esc(f.m.name)}</b> <small>${f.count}번</small></div>`).join('')}</div>` : ''}
+    <div class="wrap-facts">
+      ${r.topPlace ? `<div>📍 최애 장소 <b>${esc(r.topPlace.name)}</b> <small>${r.topPlace.count}번</small></div>` : ''}
+      ${r.favMonth ? `<div>🔥 제일 열심이던 달 <b>${r.favMonth.month}월</b> <small>${r.favMonth.count}번</small></div>` : ''}
+      ${r.first ? `<div>🎤 올해 첫 벙 <b>${formatDate(r.first)}</b></div>` : ''}
+      ${r.songs ? `<div>🎵 추천한 노래 <b>${r.songs}곡</b></div>` : ''}
+    </div>
+    ${r.awards.length ? `<div class="wrap-sec">🏆 올해 받은 상</div><div class="wrap-awards">${r.awards.map(a => `<span>${a.icon} ${esc(a.title)}</span>`).join('')}</div>` : ''}
+    <div class="wrap-foot">🎤 KIKU · 함께 노래해줘서 고마워요</div>
+  </div>`;
+}
+
+// 1080×1920 이미지로 그리기 (스토리 비율)
+function drawYearRecapCanvas(r) {
+  const W = 1080, H = 1920, c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const F = (w, s) => `${w} ${s}px "Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Noto Sans CJK KR",system-ui,sans-serif`;
+  const bg = x.createRadialGradient(W*0.3, 0, 50, W*0.5, H*0.4, H);
+  bg.addColorStop(0, '#3b2a7a'); bg.addColorStop(0.45, '#17123a'); bg.addColorStop(1, '#07060f');
+  x.fillStyle = bg; x.fillRect(0, 0, W, H);
+  const glow = x.createRadialGradient(W*0.9, H*0.08, 10, W*0.9, H*0.08, 520);
+  glow.addColorStop(0, 'rgba(245,196,81,.35)'); glow.addColorStop(1, 'rgba(245,196,81,0)');
+  x.fillStyle = glow; x.fillRect(0, 0, W, H);
+  // 반짝이
+  for (let i = 0; i < 70; i++) { x.fillStyle = `rgba(255,255,255,${0.15 + Math.random()*0.5})`; x.beginPath(); x.arc(Math.random()*W, Math.random()*H, Math.random()*2.6, 0, Math.PI*2); x.fill(); }
+  const fit = (text, max) => { let t = String(text); while (x.measureText(t).width > max && t.length > 1) t = t.slice(0, -1); return t === String(text) ? t : t.slice(0, -1) + '…'; };
+  const txt = (t, px, py, font, color, align = 'left', max = W - 160) => { x.font = font; x.fillStyle = color; x.textAlign = align; x.fillText(fit(t, max), px, py); };
+  const round = (rx, ry, rw, rh, rad, fill, stroke) => { x.beginPath(); if (x.roundRect) x.roundRect(rx, ry, rw, rh, rad); else x.rect(rx, ry, rw, rh); if (fill) { x.fillStyle = fill; x.fill(); } if (stroke) { x.strokeStyle = stroke; x.lineWidth = 2; x.stroke(); } };
+  const L = 90;
+  txt(`KIKU ${r.year} 결산`, L, 170, F('700', 40), '#F5C451');
+  txt(r.m.name, L, 290, F('800', 104), '#ffffff');
+  x.font = F('800', 250);
+  const gold = x.createLinearGradient(0, 330, 0, 560); gold.addColorStop(0, '#ffffff'); gold.addColorStop(1, '#F5C451');
+  x.fillStyle = gold; x.textAlign = 'left'; x.fillText(String(r.attended), L - 8, 560);
+  const nw = x.measureText(String(r.attended)).width;
+  txt('번 벙에 나왔어요', L + nw + 20, 540, F('700', 54), '#ffffff', 'left', W - L - nw - 100);
+  txt(r.attended ? `올해 벙 ${r.total}번 중 ${Math.round(r.attended / r.total * 100)}% · 출석 ${r.rank}위${r.topPct ? ` (상위 ${r.topPct}%)` : ''}` : `올해 벙은 ${r.total}번 있었어요`, L, 630, F('500', 38), 'rgba(255,255,255,.75)');
+  // 타입
+  round(L, 690, W - L*2, 190, 32, 'rgba(255,255,255,.08)', 'rgba(255,255,255,.14)');
+  txt(r.type.icon, L + 40, 815, F('400', 96), '#fff');
+  txt(r.type.label, L + 170, 778, F('800', 54), '#F5C451', 'left', W - L*2 - 210);
+  txt(r.type.desc, L + 170, 838, F('500', 32), 'rgba(255,255,255,.75)', 'left', W - L*2 - 210);
+  // 숫자 4칸
+  const cells = [[r.months, '개월 출석'], [r.streak, '연속 최고'], [r.hosted, '번 벙주'], [r.achv, '개 업적']];
+  const cw = (W - L*2 - 3*24) / 4;
+  cells.forEach(([v, l], i) => {
+    const cx = L + i * (cw + 24);
+    round(cx, 920, cw, 190, 28, 'rgba(255,255,255,.06)');
+    txt(String(v), cx + cw/2, 1025, F('800', 76), '#F5C451', 'center', cw - 20);
+    txt(l, cx + cw/2, 1078, F('500', 30), 'rgba(255,255,255,.75)', 'center', cw - 16);
+  });
+  let yy = 1180;
+  const fr = r.friends.filter(f => f.m);
+  if (fr.length) {
+    txt('🤝 제일 많이 만난 사람', L, yy, F('700', 38), '#ffffff'); yy += 66;
+    fr.forEach((f, i) => { txt(`${['🥇','🥈','🥉'][i]}  ${f.m.name}`, L, yy, F('700', 44), '#ffffff', 'left', 650); txt(`${f.count}번 함께`, W - L, yy, F('500', 36), 'rgba(255,255,255,.7)', 'right'); yy += 62; });
+    yy += 20;
+  }
+  const facts = [
+    r.topPlace && ['📍 최애 장소', r.topPlace.name],
+    r.favMonth && ['🔥 제일 열심이던 달', `${r.favMonth.month}월 (${r.favMonth.count}번)`],
+    r.awards.length && ['🏆 올해 받은 상', r.awards.map(a => a.title.replace(/^올해의\s*/, '')).join(' · ')],
+  ].filter(Boolean);
+  facts.forEach(([k, v]) => { if (yy > H - 200) return; txt(k, L, yy, F('600', 34), 'rgba(255,255,255,.7)'); txt(v, W - L, yy, F('700', 38), '#F5C451', 'right', 560); yy += 64; });
+  txt('🎤 KIKU · 함께 노래해줘서 고마워요', W/2, H - 110, F('600', 34), 'rgba(255,255,255,.6)', 'center');
+  return c;
+}
+window.saveYearRecapImage = async function(memberId, year) {
+  const m = members.find(x => x.id === memberId);
+  const r = m && calcMemberYearRecap(m, year);
+  if (!r) return;
+  const btn = document.getElementById('recap-save-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const canvas = drawYearRecapCanvas(r);
+    const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+    const file = new File([blob], `KIKU_${year}_${m.name}.png`, { type:'image/png' });
+    if (navigator.canShare && navigator.canShare({ files:[file] })) {
+      try { await navigator.share({ files:[file], title:`${m.name}의 ${year} KIKU 결산` }); return; }
+      catch (e) { if (e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = file.name;
+    a.style.display = 'none';
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    toast('결산 카드 이미지를 저장했어요');
+  } catch (e) { alert('이미지를 만들지 못했어요: ' + e.message); }
+  finally { if (btn) btn.disabled = false; }
+};
 
 // ── 시상식 모드 (전체 화면 발표) ──
 let _cer = null;
@@ -4376,8 +4549,9 @@ function renderMemberProfile(id) {
   const isMyProfile = currentUser && m.linkedUid === currentUser.uid;
   const aliases = memberAliases(m);
   el.innerHTML=`
-  <div style="margin-bottom:12px;display:flex;justify-content:space-between"><button class="btn btn-sm" onclick="backToProfileList()"><i class="ti ti-arrow-left"></i> 목록으로</button>
-  ${isMyProfile?`<button class="btn btn-sm btn-primary" onclick="openEditMyProfile('${m.id}')"><i class="ti ti-edit"></i> 내 프로필 수정</button>`:''}</div>
+  <div style="margin-bottom:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><button class="btn btn-sm" onclick="backToProfileList()"><i class="ti ti-arrow-left"></i> 목록으로</button>
+  <div class="flex" style="gap:6px;flex-wrap:wrap"><button class="btn btn-sm" onclick="openYearRecap('${m.id}')">🎁 ${defaultAwardsYear()} 결산 카드</button>
+  ${isMyProfile?`<button class="btn btn-sm btn-primary" onclick="openEditMyProfile('${m.id}')"><i class="ti ti-edit"></i> 내 프로필 수정</button>`:''}</div></div>
   <div class="profile-card">
     <div style="display:flex;align-items:center;gap:16px;margin-bottom:16px">
       ${m.photoURL?`<img src="${esc(m.photoURL)}" style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex-shrink:0">`:`<div class="profile-avatar">${esc([...(m.name||'?')][0])}</div>`}
