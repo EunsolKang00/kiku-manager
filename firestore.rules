@@ -1,0 +1,36 @@
+rules_version = '2';
+// KIKU 회원 전용 보안 규칙
+// - 프로필이 연결된 회원(accessControl/main.memberUids)만 데이터를 읽고 쓸 수 있어요.
+// - 이 목록은 운영진이 앱을 열 때 자동으로 맞춰져요 (회원 명단 탭 → 🔒 접근 보호에서 상태 확인).
+// - 아직 연결 안 된 사람은 "본인 이름에 연결 요청"만 할 수 있고, 운영진이 승인하면 바로 들어올 수 있어요.
+// - 모임 주인(운영진 이메일)은 목록과 상관없이 항상 운영진이라, 어떤 경우에도 잠기지 않아요.
+// - 붙여넣을 때는 앱의 "회원 명단 → 🔒 접근 보호" 화면에서 복사하세요. 아래 isOwner의 대괄호 안에 운영진 이메일이 자동으로 채워져요.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isOwner() { return signedIn() && request.auth.token.email in [OWNER_EMAILS]; }
+    function hasAcl() { return exists(/databases/$(database)/documents/accessControl/main); }
+    function acl() { return get(/databases/$(database)/documents/accessControl/main).data; }
+    function isAdmin() { return isOwner() || (signedIn() && hasAcl() && request.auth.uid in acl().adminUids); }
+    function isMember() { return isAdmin() || (signedIn() && hasAcl() && request.auth.uid in acl().memberUids); }
+
+    // 모든 데이터: 연결된 회원만 (접근 목록 자체는 아래 규칙으로 따로 관리)
+    match /{col}/{rest=**} {
+      allow read, write: if isMember() && col != 'accessControl';
+    }
+
+    // 접근 목록: 로그인한 사람은 읽기(승인됐는지 확인·연결할 이름 고르기), 운영진만 수정
+    match /accessControl/{docId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // 아직 연결 안 된 사람: 연결 안 된 이름에 "내 계정으로 연결 요청"만 남길 수 있음
+    match /members/{memberId} {
+      allow update: if signedIn()
+        && resource.data.get('linkedUid', null) == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkPendingUid', 'linkPendingEmail', 'linkPendingName'])
+        && request.resource.data.linkPendingUid == request.auth.uid;
+    }
+  }
+}
