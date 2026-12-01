@@ -2999,7 +2999,6 @@ window.advanceTournamentRound = async function(id) {
 let idealCups = [];
 let icSortMode = 'recent'; // 'popular' | 'recent'
 let _icDraftLineups = [];
-let _icDraftCounter = 0;
 
 async function loadIdealCups() {
   const el = document.getElementById('playground-sub-content');
@@ -3041,7 +3040,7 @@ function renderIdealCupCard(c) {
   return `<div class="hall-card" style="padding:0;overflow:hidden">
     <div style="display:flex;height:160px">
       ${thumbs.map(t=>`<div style="flex:1;background:var(--bg2);overflow:hidden;display:flex;align-items:center;justify-content:center">
-        ${t.imageUrl?`<img src="${esc(t.imageUrl)}" style="width:100%;height:100%;object-fit:contain" loading="lazy">`:t.youtubeUrl?`<i class="ti ti-brand-youtube" style="color:var(--text2);font-size:20px"></i>`:`<i class="ti ti-photo-off" style="color:var(--text2);font-size:20px"></i>`}
+        ${t.imageUrl?icImgHtml(t.imageUrl,'width:100%;height:100%;object-fit:contain',{lazy:true}):t.youtubeUrl?`<i class="ti ti-brand-youtube" style="color:var(--text2);font-size:20px"></i>`:`<i class="ti ti-photo-off" style="color:var(--text2);font-size:20px"></i>`}
       </div>`).join('')}
     </div>
     <div style="padding:10px 12px">
@@ -3072,44 +3071,325 @@ window.deleteIdealCup = async function(id) {
   } catch(e) { alert('삭제 중 오류가 발생했습니다: ' + e.message); }
 };
 
-function loadIdealCupDraftIntoState(d) {
-  _icDraftLineups = []; _icDraftCounter = 0;
-  (d.lineups||[]).forEach(l=>{
-    _icDraftCounter++;
-    _icDraftLineups.push({ id: l.id || ('L'+_icDraftCounter), name: l.name, desc: l.desc||'', file: null, youtubeUrl: l.youtubeUrl||'', imageUrl: l.imageUrl||'', previewUrl: l.imageUrl||null });
+// ── 이상형 월드컵 · 이미지 보관/깨짐 처리 ─────────────────────────────────
+// 이미지 "링크"로 넣은 라인업은 원본 사이트에서 사진이 지워지거나 주소가 바뀌면 엑스박스가 된다.
+// 그래서 링크 이미지는 받아올 수 있으면 앱 저장소(Firebase Storage)에 복사해서 보관하고,
+// 그래도 깨진 이미지는 엑스박스 대신 "이미지를 불러올 수 없어요" 표시로 바꿔 보여준다.
+// 대부분의 사이트는 다른 사이트에서 이미지를 받아가는 것(CORS)을 막아두기 때문에,
+// 바로 못 받으면 공개 이미지 중계 서버(wsrv.nl)를 거쳐 한 번 더 시도한다.
+const IC_IMG_PROXY = 'https://wsrv.nl/?n=-1&url=';
+
+function isIcStoredUrl(url) { return /^https:\/\/firebasestorage\.googleapis\.com\//i.test(url || ''); }
+function isIcExternalImage(url) { return !!url && /^https?:\/\//i.test(url) && !isIcStoredUrl(url); }
+
+async function fetchIcImageBlob(url) {
+  const tryFetch = async (u) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const res = await fetch(u, { signal: ctrl.signal, referrerPolicy: 'no-referrer', credentials: 'omit' });
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return blob.size > 0 && /^image\//i.test(blob.type) ? blob : null;
+    } catch (e) { return null; }
+    finally { clearTimeout(timer); }
+  };
+  return await tryFetch(url) || await tryFetch(IC_IMG_PROXY + encodeURIComponent(url));
+}
+
+// 복사는 막혀 있어도 화면에 보이기만 하는 링크인지 확인 (아예 안 열리는 링크는 등록 단계에서 걸러냄)
+function checkIcImageLoads(url) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    const timer = setTimeout(() => resolve(false), 12000);
+    img.onload = () => { clearTimeout(timer); resolve(img.naturalWidth > 0); };
+    img.onerror = () => { clearTimeout(timer); resolve(false); };
+    img.src = url;
   });
+}
+
+// 라인업 이미지를 저장소에 올리고 최종 주소를 돌려준다.
+// 첨부 파일(또는 등록할 때 미리 받아둔 링크 이미지)은 그대로 업로드하고,
+// 예전에 링크로만 저장된 이미지는 지금 받아올 수 있으면 복사해서 업로드한다 (못 받으면 링크 그대로).
+async function storeIcLineupImage(l, folder) {
+  let blob = l.file || null;
+  if (!blob && isIcExternalImage(l.imageUrl) && !l.linkOnly && !l._broken) {
+    blob = await fetchIcImageBlob(l.imageUrl);
+    if (!blob) { l.linkOnly = true; return l.imageUrl; }
+    try {
+      const storageRef = ref(storage, `${folder}/${l.id}_${Date.now()}`);
+      await uploadBytes(storageRef, blob);
+      l.imageUrl = await getDownloadURL(storageRef);
+    } catch (e) { l.linkOnly = true; }
+    return l.imageUrl;
+  }
+  if (!blob) return l.imageUrl || '';
+  const storageRef = ref(storage, `${folder}/${l.id}_${Date.now()}`);
+  await uploadBytes(storageRef, blob);
+  l.imageUrl = await getDownloadURL(storageRef);
+  l.file = null; l.linkOnly = false;
+  return l.imageUrl;
+}
+
+// 목록 카드·랭킹·플레이 화면에서 깨진 이미지를 엑스박스 대신 안내 아이콘으로 바꿈
+window.icImgFallback = function(img, big) {
+  img.onerror = null;
+  const ph = document.createElement('div');
+  ph.style.cssText = img.style.cssText;
+  Object.assign(ph.style, { display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:'6px', background:'var(--bg2)', color:'var(--text2)', textAlign:'center' });
+  ph.title = '이미지를 불러올 수 없어요';
+  ph.innerHTML = big
+    ? '<i class="ti ti-photo-off" style="font-size:32px"></i><div style="font-size:12px">이미지를 불러올 수 없어요</div>'
+    : '<i class="ti ti-photo-off" style="font-size:16px"></i>';
+  img.replaceWith(ph);
+};
+// referrerpolicy="no-referrer": 다른 사이트에서 퍼가는 걸 막는(핫링크 차단) 사이트 중 일부는 이것만으로 다시 보임
+function icImgHtml(url, style, opts = {}) {
+  return `<img src="${esc(url)}" style="${style}" referrerpolicy="no-referrer"${opts.lazy?' loading="lazy"':''} onerror="icImgFallback(this,${opts.big?'true':'false'})">`;
+}
+
+// ── 이상형 월드컵 · 라인업 입력폼/목록 (만들기·수정 팝업 공통) ──────────────────
+const IC_FORMS = {
+  draft: { prefix: 'ic', list: () => _icDraftLineups },
+  edit: { prefix: 'ic-edit', list: () => _icEditLineups },
+};
+const _icFormEditingId = { draft: null, edit: null }; // 입력폼에서 수정 중인 라인업 id
+const _icOnlyBroken = { draft: false, edit: false };   // "깨진 것만 보기"
+const _icBrokenRenderTimer = {};
+let _icLineupSeq = 0;
+// 예전에는 만들기 화면에서 'L'+순번으로 id를 붙여서, 삭제 후 임시저장 → 불러오기 하면 id가 겹칠 수 있었음
+function newIcLineupId() { return 'L' + Date.now().toString(36) + '_' + (++_icLineupSeq); }
+// id가 겹친 라인업이 있으면 뒤쪽 것에 새 id를 붙임 (투표 기록이 엉뚱한 라인업에 쌓이지 않도록)
+function dedupeIcLineupIds(list) {
+  const seen = new Set();
+  list.forEach(l => { if (!l.id || seen.has(l.id)) l.id = newIcLineupId(); seen.add(l.id); });
+  return list;
+}
+
+function icLineupFormHtml(mode) {
+  const p = IC_FORMS[mode].prefix;
+  return `<div style="font-size:12px;font-weight:600;margin-bottom:6px">라인업 <span id="${p}-lineup-count" style="color:var(--text2);font-weight:400">0개</span></div>
+    <div id="${p}-ln-form" style="border:0.5px solid var(--border);border-radius:var(--radius);padding:10px;margin-bottom:10px">
+      <div id="${p}-ln-editing" style="display:none;font-size:12px;margin-bottom:8px"></div>
+      <input type="text" id="${p}-ln-name" placeholder="이름 (예: 유우리, 또는 김치찌개를 끓이는 티라노사우르스)" style="width:100%;margin-bottom:6px">
+      <div id="${p}-ln-hint" style="font-size:11px;color:var(--text2);margin-bottom:4px">사진 첨부 / 이미지 링크 / 유튜브 링크 중 하나를 입력해주세요.</div>
+      <div class="flex" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
+        <input type="file" id="${p}-ln-file" accept="image/*" style="flex:1;min-width:120px;font-size:12px">
+        <input type="text" id="${p}-ln-imgurl" placeholder="이미지 링크 (URL)" style="flex:1;min-width:120px">
+        <input type="text" id="${p}-ln-yt" placeholder="유튜브 링크" style="flex:1;min-width:120px">
+      </div>
+      <div class="flex" style="gap:6px">
+        <button class="btn btn-sm" id="${p}-ln-submit" onclick="submitIcLineupForm('${mode}')"><i class="ti ti-plus"></i> 라인업에 추가</button>
+        <button class="btn btn-sm" id="${p}-ln-cancel" style="display:none" onclick="cancelIcLineupEdit('${mode}')">수정 취소</button>
+      </div>
+    </div>
+    <div id="${p}-img-status" style="display:none;font-size:11px;line-height:1.6;margin-bottom:8px"></div>
+    <div id="${p}-lineup-list" style="max-height:min(45vh,320px);overflow-y:auto;border:0.5px solid var(--border);border-radius:var(--radius);padding:6px;margin-bottom:14px"></div>`;
+}
+
+function icLineupRowHtml(mode, l, isEditing) {
+  const box = 'width:36px;height:36px;border-radius:6px;flex-shrink:0;display:flex;align-items:center;justify-content:center';
+  const thumb = l._broken
+    ? `<div style="${box};background:var(--danger-bg)" title="이미지를 불러올 수 없어요"><i class="ti ti-photo-off" style="font-size:16px;color:var(--danger)"></i></div>`
+    : l.previewUrl
+      ? `<img src="${esc(l.previewUrl)}" style="width:36px;height:36px;border-radius:6px;flex-shrink:0;object-fit:cover" referrerpolicy="no-referrer" onerror="icLineupImgBroken(this,'${mode}',${jsArg(l.id)})">`
+      : `<div style="${box};background:var(--bg2)"><i class="ti ti-${l.youtubeUrl?'brand-youtube':'photo-off'}" style="font-size:16px;color:var(--text2)"></i></div>`;
+  const sub = [];
+  if (l._broken) sub.push(`<span style="color:var(--danger)">이미지 깨짐 · <i class="ti ti-pencil"></i> 눌러서 교체</span>`);
+  else if (!l.file && isIcExternalImage(l.imageUrl)) sub.push(l.linkOnly ? '🔗 링크 이미지 (복사가 막힌 사이트)' : '🔗 링크 이미지 (저장 시 앱에 보관)');
+  if (l.matches > 0) sub.push(`${l.matches}전 ${l.wins}승 · 우승 ${l.championCount}회`);
+  if (l.desc) sub.push(esc(l.desc));
+  return `<div style="display:flex;align-items:center;gap:8px;padding:6px;border-bottom:0.5px solid var(--border);border-radius:6px;${isEditing?'background:var(--info-bg);':''}">
+    ${thumb}
+    <div style="flex:1;min-width:0">
+      <div style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.name)}</div>
+      ${sub.length?`<div style="font-size:11px;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sub.join(' · ')}</div>`:''}
+    </div>
+    <button class="btn btn-sm" style="flex:0 0 auto;padding:3px 7px" title="수정" onclick="startIcLineupEdit('${mode}',${jsArg(l.id)})"><i class="ti ti-pencil"></i></button>
+    <span style="cursor:pointer;color:var(--text2);padding:0 4px;font-size:16px" title="삭제" onclick="removeIcLineup('${mode}',${jsArg(l.id)})">×</span>
+  </div>`;
+}
+
+function renderIcLineupList(mode) {
+  const p = IC_FORMS[mode].prefix;
+  const el = document.getElementById(`${p}-lineup-list`);
+  if (!el) return;
+  const list = IC_FORMS[mode].list();
+  const broken = list.filter(l => l._broken).length;
+  const pending = list.filter(l => !l._broken && !l.file && !l.linkOnly && isIcExternalImage(l.imageUrl)).length;
+  const linkOnly = list.filter(l => !l._broken && !l.file && l.linkOnly && isIcExternalImage(l.imageUrl)).length;
+  if (!broken) _icOnlyBroken[mode] = false;
+  const shown = _icOnlyBroken[mode] ? list.filter(l => l._broken) : list;
+  el.innerHTML = list.length === 0
+    ? `<div style="font-size:12px;color:var(--text2)">${mode === 'edit' ? '라인업이 없습니다. 2개 이상 있어야 합니다.' : '아직 추가된 라인업이 없습니다.'}</div>`
+    : shown.map(l => icLineupRowHtml(mode, l, l.id === _icFormEditingId[mode])).join('');
+  const countEl = document.getElementById(`${p}-lineup-count`);
+  if (countEl) countEl.textContent = `${list.length}개`;
+  const st = document.getElementById(`${p}-img-status`);
+  if (st) {
+    const lines = [];
+    if (broken) lines.push(`<div style="color:var(--danger)">⚠️ 이미지가 깨진 라인업 ${broken}개 — <i class="ti ti-pencil"></i> 버튼을 눌러 새 사진이나 링크로 바꿔주세요. (투표 기록은 그대로 유지)
+      <label style="display:inline-flex;align-items:center;gap:4px;margin-left:6px;color:var(--text);cursor:pointer;white-space:nowrap"><input type="checkbox" ${_icOnlyBroken[mode]?'checked':''} onchange="toggleIcOnlyBroken('${mode}',this.checked)"> 깨진 것만 보기</label></div>`);
+    if (pending) lines.push(`<div style="color:var(--text2)">🔗 링크로 넣은 이미지 ${pending}개는 "${mode === 'edit' ? '저장' : '만들기/임시저장'}"을 누르면 앱에 복사해서 보관해요. 원본 링크가 사라져도 계속 보여요.</div>`);
+    if (linkOnly) lines.push(`<div style="color:var(--warn)">🔗 복사가 막힌 사이트의 링크 ${linkOnly}개는 링크로만 저장돼요. 원본이 지워지면 다시 깨질 수 있으니, 가능하면 사진을 저장해서 "사진 첨부"로 올려주세요.</div>`);
+    st.innerHTML = lines.join('');
+    st.style.display = lines.length ? '' : 'none';
+  }
+}
+
+window.toggleIcOnlyBroken = function(mode, on) { _icOnlyBroken[mode] = !!on; renderIcLineupList(mode); };
+
+window.icLineupImgBroken = function(img, mode, id) {
+  img.onerror = null;
+  const l = IC_FORMS[mode]?.list().find(x => x.id === id);
+  // 그새 이미지를 교체했거나 목록이 다시 그려진 경우(예전 img의 에러)는 무시
+  if (!l || l._broken || !img.isConnected || img.getAttribute('src') !== l.previewUrl) return;
+  l._broken = true;
+  clearTimeout(_icBrokenRenderTimer[mode]);
+  _icBrokenRenderTimer[mode] = setTimeout(() => renderIcLineupList(mode), 120);
+};
+
+function resetIcLineupForm(mode) {
+  const p = IC_FORMS[mode].prefix;
+  _icFormEditingId[mode] = null;
+  ['ln-name', 'ln-imgurl', 'ln-yt', 'ln-file'].forEach(k => { const el = document.getElementById(`${p}-${k}`); if (el) el.value = ''; });
+  const form = document.getElementById(`${p}-ln-form`);
+  if (form) form.style.borderColor = 'var(--border)';
+  const info = document.getElementById(`${p}-ln-editing`);
+  if (info) { info.style.display = 'none'; info.innerHTML = ''; }
+  const hint = document.getElementById(`${p}-ln-hint`);
+  if (hint) hint.textContent = '사진 첨부 / 이미지 링크 / 유튜브 링크 중 하나를 입력해주세요.';
+  const btn = document.getElementById(`${p}-ln-submit`);
+  if (btn) btn.innerHTML = '<i class="ti ti-plus"></i> 라인업에 추가';
+  const cancel = document.getElementById(`${p}-ln-cancel`);
+  if (cancel) cancel.style.display = 'none';
+}
+
+// 목록의 연필 버튼: 해당 라인업을 위 입력폼으로 불러와서 이름/사진을 바로 고칠 수 있게 함 (id·투표 기록 유지)
+window.startIcLineupEdit = function(mode, id) {
+  const p = IC_FORMS[mode].prefix;
+  const l = IC_FORMS[mode].list().find(x => x.id === id);
+  if (!l) return;
+  resetIcLineupForm(mode);
+  _icFormEditingId[mode] = id;
+  document.getElementById(`${p}-ln-name`).value = l.name;
+  const current = l._broken ? '<span style="color:var(--danger)">깨져 있어요 — 새 사진을 첨부하거나 다른 이미지 링크를 넣어주세요</span>'
+    : l.youtubeUrl ? '유튜브 영상' : l.previewUrl ? '사진' : '없음';
+  const info = document.getElementById(`${p}-ln-editing`);
+  info.innerHTML = `<b>✏️ "${esc(l.name)}" 수정 중</b> <span style="color:var(--text2)">· 현재 이미지: ${current}</span>`;
+  info.style.display = '';
+  document.getElementById(`${p}-ln-hint`).textContent = mode === 'edit'
+    ? '사진/링크를 새로 넣으면 교체되고, 비워두면 지금 것을 그대로 써요. 투표 기록(승수·우승 횟수)은 그대로 유지돼요.'
+    : '사진/링크를 새로 넣으면 교체되고, 비워두면 지금 것을 그대로 써요.';
+  document.getElementById(`${p}-ln-submit`).innerHTML = '<i class="ti ti-check"></i> 수정 완료';
+  document.getElementById(`${p}-ln-cancel`).style.display = '';
+  const form = document.getElementById(`${p}-ln-form`);
+  form.style.borderColor = 'var(--info-border)';
+  form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  renderIcLineupList(mode);
+};
+
+window.cancelIcLineupEdit = function(mode) {
+  resetIcLineupForm(mode);
+  renderIcLineupList(mode);
+};
+
+// "라인업에 추가" / "수정 완료" 버튼
+window.submitIcLineupForm = async function(mode) {
+  const cfg = IC_FORMS[mode], p = cfg.prefix;
+  const editingId = _icFormEditingId[mode];
+  const target = editingId ? cfg.list().find(x => x.id === editingId) : null;
+  if (editingId && !target) { cancelIcLineupEdit(mode); return; }
+  const name = document.getElementById(`${p}-ln-name`).value.trim();
+  if (!name) { alert('라인업 이름을 입력해주세요.'); return; }
+  const file = document.getElementById(`${p}-ln-file`).files[0] || null;
+  const imgUrlRaw = document.getElementById(`${p}-ln-imgurl`).value.trim();
+  const ytRaw = document.getElementById(`${p}-ln-yt`).value.trim();
+  const filledCount = [file, imgUrlRaw, ytRaw].filter(Boolean).length;
+  if (filledCount > 1) { alert('사진 첨부 / 이미지 링크 / 유튜브 링크 중 하나만 입력해주세요.'); return; }
+  if (filledCount === 0 && !target) { alert('사진을 첨부하거나, 이미지 링크 또는 유튜브 링크를 입력해주세요.'); return; }
+  let youtubeUrl = '', imageUrl = '', blob = file, linkOnly = false;
+  if (ytRaw) {
+    if (!getYoutubeId(ytRaw)) { alert('유효한 유튜브 링크가 아닙니다.'); return; }
+    youtubeUrl = ytRaw;
+  } else if (imgUrlRaw) {
+    if (!/^https?:\/\//i.test(imgUrlRaw)) { alert('유효한 이미지 링크(URL)가 아닙니다.'); return; }
+    if (isIcStoredUrl(imgUrlRaw)) imageUrl = imgUrlRaw;
+    else {
+      // 링크 이미지는 등록할 때 바로 받아둠 → 저장할 때 앱 저장소에 올라가서 원본이 사라져도 유지됨
+      const btn = document.getElementById(`${p}-ln-submit`);
+      const btnHtml = btn.innerHTML;
+      btn.disabled = true; btn.textContent = '이미지 확인 중...';
+      try {
+        blob = await fetchIcImageBlob(imgUrlRaw);
+        if (!blob) {
+          if (!(await checkIcImageLoads(imgUrlRaw))) {
+            alert('이 링크에서 이미지를 불러올 수 없어요.\n이미지를 길게 누르거나 우클릭해서 "이미지 주소 복사"로 받은 링크인지 확인해주세요.');
+            return;
+          }
+          imageUrl = imgUrlRaw; linkOnly = true;
+        }
+      } finally {
+        if (btn.isConnected) { btn.disabled = false; btn.innerHTML = btnHtml; }
+      }
+      // 확인하는 사이 팝업을 닫았거나 다른 라인업 수정으로 바꾼 경우
+      if (!document.getElementById(`${p}-ln-name`) || _icFormEditingId[mode] !== editingId) return;
+    }
+  }
+  const media = filledCount > 0
+    ? { file: blob, imageUrl, youtubeUrl, linkOnly, previewUrl: blob ? URL.createObjectURL(blob) : (imageUrl || null), _broken: false }
+    : null;
+  if (target) {
+    if (media && target.previewUrl && target.previewUrl.startsWith('blob:')) URL.revokeObjectURL(target.previewUrl);
+    target.name = name;
+    if (media) Object.assign(target, media);
+    toast(`"${name}" 수정했어요`);
+  } else {
+    cfg.list().push({ id: newIcLineupId(), name, desc: '', wins: 0, matches: 0, championCount: 0, ...media });
+  }
+  resetIcLineupForm(mode);
+  renderIcLineupList(mode);
+  if (linkOnly) toast('이 사이트는 이미지 복사를 막아둬서 링크로만 저장돼요', 'info');
+};
+
+window.removeIcLineup = function(mode, id) {
+  const list = IC_FORMS[mode].list();
+  const i = list.findIndex(x => x.id === id);
+  if (i < 0) return;
+  const l = list[i];
+  if (l.matches > 0 && !confirm(`"${l.name}"은(는) 투표 기록이 있습니다. 삭제하면 해당 기록도 함께 사라집니다. 삭제할까요?`)) return;
+  list.splice(i, 1);
+  if (_icFormEditingId[mode] === id) resetIcLineupForm(mode);
+  renderIcLineupList(mode);
+};
+
+// ── 이상형 월드컵 · 만들기 ─────────────────────────────────────────
+function loadIdealCupDraftIntoState(d) {
+  _icDraftLineups = dedupeIcLineupIds((d.lineups||[]).map(l => ({
+    id: l.id, name: l.name, desc: l.desc||'', file: null,
+    youtubeUrl: l.youtubeUrl||'', imageUrl: l.imageUrl||'', previewUrl: l.imageUrl||null
+  })));
 }
 
 function openIdealCupCreateModal(draftTitle, draftDesc) {
   _icUnsavedActive = true;
+  _icFormEditingId.draft = null; _icOnlyBroken.draft = false;
   openModal(`<div class="modal-title">🏆 이상형월드컵 만들기</div>
     <input type="text" id="ic-title" placeholder="제목 (예: J-pop 솔로 가수 이상형월드컵)" value="${esc(draftTitle||'')}" style="width:100%;margin-bottom:8px">
     <textarea id="ic-desc" placeholder="간단한 설명" style="width:100%;min-height:50px;margin-bottom:14px">${esc(draftDesc||'')}</textarea>
-    <div style="font-size:12px;font-weight:600;margin-bottom:6px">라인업 추가 <span id="ic-lineup-count" style="color:var(--text2);font-weight:400">0개</span></div>
-    <div style="border:0.5px solid var(--border);border-radius:var(--radius);padding:10px;margin-bottom:10px">
-      <input type="text" id="ic-ln-name" placeholder="이름 (예: 유우리, 또는 김치찌개를 끓이는 티라노사우르스)" style="width:100%;margin-bottom:6px">
-      <div style="font-size:11px;color:var(--text2);margin-bottom:4px">사진 첨부 / 이미지 링크 / 유튜브 링크 중 하나를 입력해주세요.</div>
-      <div class="flex" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
-        <input type="file" id="ic-ln-file" accept="image/*" style="flex:1;min-width:120px;font-size:12px">
-        <input type="text" id="ic-ln-imgurl" placeholder="이미지 링크 (URL)" style="flex:1;min-width:120px">
-        <input type="text" id="ic-ln-yt" placeholder="유튜브 링크" style="flex:1;min-width:120px">
-      </div>
-      <button class="btn btn-sm" onclick="addIdealCupLineupDraft()"><i class="ti ti-plus"></i> 라인업에 추가</button>
-    </div>
-    <div id="ic-lineup-list" style="max-height:200px;overflow-y:auto;border:0.5px solid var(--border);border-radius:var(--radius);padding:6px;margin-bottom:14px">
-      <div style="font-size:12px;color:var(--text2)">아직 추가된 라인업이 없습니다.</div>
-    </div>
+    ${icLineupFormHtml('draft')}
     <div class="flex" style="justify-content:flex-end;gap:8px">
       <button class="btn" onclick="closeModal()">취소</button>
       <button class="btn" id="ic-draft-btn" onclick="saveIdealCupDraft()"><i class="ti ti-device-floppy"></i> 임시저장</button>
       <button class="btn btn-primary" id="ic-submit-btn" onclick="submitIdealCup()">만들기</button>
     </div>`);
-  renderIdealCupDraftList();
+  renderIcLineupList('draft');
 }
 
 window.openCreateIdealCup = async function() {
   if (!currentUser) { requireLogin('이상형월드컵을 만들려면 로그인이 필요합니다.'); return; }
-  _icDraftLineups = []; _icDraftCounter = 0;
+  _icDraftLineups = [];
   let draftTitle = '', draftDesc = '';
   try {
     const dsnap = await getDoc(doc(db,'idealCupDrafts',currentUser.uid));
@@ -3142,7 +3422,7 @@ window.openIdealCupDraftViewer = async function() {
     ${d.description?`<div style="font-size:12px;color:var(--text2);margin-bottom:8px">${esc(d.description)}</div>`:''}
     <div style="font-size:11px;color:var(--text2);margin-bottom:12px">라인업 ${lineups.length}개${updated?' · '+formatDate(updated)+' 저장':''}</div>
     <div style="display:flex;gap:6px;overflow-x:auto;margin-bottom:16px;padding-bottom:4px">
-      ${lineups.map(l=>`<div style="flex-shrink:0;width:48px;height:48px;border-radius:6px;overflow:hidden;background:var(--bg2);display:flex;align-items:center;justify-content:center">${l.imageUrl?`<img src="${esc(l.imageUrl)}" style="width:100%;height:100%;object-fit:cover">`:l.youtubeUrl?'<i class="ti ti-brand-youtube" style="color:var(--text2);font-size:14px"></i>':'<i class="ti ti-photo-off" style="color:var(--text2);font-size:14px"></i>'}</div>`).join('')}
+      ${lineups.map(l=>`<div style="flex-shrink:0;width:48px;height:48px;border-radius:6px;overflow:hidden;background:var(--bg2);display:flex;align-items:center;justify-content:center">${l.imageUrl?icImgHtml(l.imageUrl,'width:100%;height:100%;object-fit:cover'):l.youtubeUrl?'<i class="ti ti-brand-youtube" style="color:var(--text2);font-size:14px"></i>':'<i class="ti ti-photo-off" style="color:var(--text2);font-size:14px"></i>'}</div>`).join('')}
     </div>
     <div class="flex" style="justify-content:flex-end;gap:8px">
       <button class="btn btn-danger" onclick="deleteIdealCupDraft()">삭제</button>
@@ -3171,81 +3451,39 @@ window.deleteIdealCupDraft = async function() {
   } catch(e) { alert('삭제 중 오류가 발생했습니다: ' + e.message); }
 };
 
-window.addIdealCupLineupDraft = function() {
-  const name = document.getElementById('ic-ln-name').value.trim();
-  if (!name) { alert('라인업 이름을 입력해주세요.'); return; }
-  const fileInput = document.getElementById('ic-ln-file');
-  const file = fileInput.files[0] || null;
-  const imgUrlRaw = document.getElementById('ic-ln-imgurl').value.trim();
-  const ytRaw = document.getElementById('ic-ln-yt').value.trim();
-  const filledCount = [file, imgUrlRaw, ytRaw].filter(Boolean).length;
-  if (filledCount > 1) { alert('사진 첨부 / 이미지 링크 / 유튜브 링크 중 하나만 입력해주세요.'); return; }
-  if (filledCount === 0) { alert('사진을 첨부하거나, 이미지 링크 또는 유튜브 링크를 입력해주세요.'); return; }
-  let youtubeUrl = '', imageUrl = '';
-  if (ytRaw) {
-    if (!getYoutubeId(ytRaw)) { alert('유효한 유튜브 링크가 아닙니다.'); return; }
-    youtubeUrl = ytRaw;
-  } else if (imgUrlRaw) {
-    if (!/^https?:\/\//i.test(imgUrlRaw)) { alert('유효한 이미지 링크(URL)가 아닙니다.'); return; }
-    imageUrl = imgUrlRaw;
+// 저장 버튼 진행 표시 + 링크 이미지 보관 결과 집계
+async function storeIcLineupImages(list, folder, btn, verb) {
+  let copied = 0;
+  for (let i=0; i<list.length; i++) {
+    const l = list[i];
+    const wasLink = !l.file && isIcExternalImage(l.imageUrl);
+    if (l.file || (wasLink && !l.linkOnly && !l._broken)) btn.textContent = `${verb} 중... (${i+1}/${list.length})`;
+    await storeIcLineupImage(l, folder);
+    if (wasLink && isIcStoredUrl(l.imageUrl)) copied++;
   }
-  const id = 'L' + (++_icDraftCounter);
-  const previewUrl = file ? URL.createObjectURL(file) : (imageUrl || null);
-  _icDraftLineups.push({ id, name, desc:'', file, youtubeUrl, imageUrl, previewUrl });
-  document.getElementById('ic-ln-name').value = '';
-  fileInput.value = '';
-  document.getElementById('ic-ln-imgurl').value = '';
-  document.getElementById('ic-ln-yt').value = '';
-  renderIdealCupDraftList();
-};
-
-function renderIdealCupDraftList() {
-  const el = document.getElementById('ic-lineup-list');
-  if (!el) return;
-  el.innerHTML = _icDraftLineups.length === 0
-    ? `<div style="font-size:12px;color:var(--text2)">아직 추가된 라인업이 없습니다.</div>`
-    : _icDraftLineups.map((l,i)=>`<div style="display:flex;align-items:center;gap:8px;padding:6px;border-bottom:0.5px solid var(--border)">
-        ${l.previewUrl
-          ? `<img src="${esc(l.previewUrl)}" style="width:36px;height:36px;border-radius:6px;object-fit:cover">`
-          : l.youtubeUrl
-            ? `<div style="width:36px;height:36px;border-radius:6px;background:var(--bg2);display:flex;align-items:center;justify-content:center"><i class="ti ti-brand-youtube" style="font-size:16px;color:var(--text2)"></i></div>`
-            : `<div style="width:36px;height:36px;border-radius:6px;background:var(--bg2);display:flex;align-items:center;justify-content:center"><i class="ti ti-photo-off" style="font-size:16px;color:var(--text2)"></i></div>`}
-        <div style="flex:1;min-width:0">
-          <div style="font-size:13px;font-weight:500">${esc(l.name)}</div>
-          ${l.desc?`<div style="font-size:11px;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.desc)}</div>`:''}
-        </div>
-        <span style="cursor:pointer;color:var(--text2);padding:0 4px" onclick="removeIdealCupLineupDraft(${i})">×</span>
-      </div>`).join('');
-  const countEl = document.getElementById('ic-lineup-count');
-  if (countEl) countEl.textContent = `${_icDraftLineups.length}개`;
+  const linkOnly = list.filter(l => isIcExternalImage(l.imageUrl)).length;
+  return { copied, linkOnly };
 }
 
-window.removeIdealCupLineupDraft = function(i) {
-  _icDraftLineups.splice(i, 1);
-  renderIdealCupDraftList();
-};
+function icImageSaveNotice({ copied, linkOnly }) {
+  const parts = [];
+  if (copied) parts.push(`링크 이미지 ${copied}개를 앱에 보관했어요`);
+  if (linkOnly) parts.push(`${linkOnly}개는 링크로만 저장됐어요`);
+  if (parts.length) toast(parts.join(' · '), linkOnly ? 'info' : 'success');
+}
 
 window.submitIdealCup = async function() {
   const title = document.getElementById('ic-title').value.trim();
   const description = document.getElementById('ic-desc').value.trim();
   if (!title) { alert('제목을 입력해주세요.'); return; }
   if (_icDraftLineups.length < 2) { alert('라인업은 2개 이상 등록해야 합니다.'); return; }
+  if (_icFormEditingId.draft && !confirm('입력폼에서 수정 중인 라인업이 있어요. "수정 완료"를 누르지 않은 내용은 반영되지 않습니다. 계속할까요?')) return;
   const btn = document.getElementById('ic-submit-btn');
   btn.disabled = true;
   try {
     const cupRef = doc(collection(db,'idealCups'));
-    const lineups = [];
-    for (let i=0; i<_icDraftLineups.length; i++) {
-      const l = _icDraftLineups[i];
-      let imageUrl = l.imageUrl || '';
-      if (l.file) {
-        btn.textContent = `업로드 중... (${i+1}/${_icDraftLineups.length})`;
-        const storageRef = ref(storage, `idealcups/${cupRef.id}/${l.id}_${Date.now()}`);
-        await uploadBytes(storageRef, l.file);
-        imageUrl = await getDownloadURL(storageRef);
-      }
-      lineups.push({ id:l.id, name:l.name, desc:l.desc, imageUrl, youtubeUrl:l.youtubeUrl||'', wins:0, matches:0, championCount:0 });
-    }
+    const result = await storeIcLineupImages(_icDraftLineups, `idealcups/${cupRef.id}`, btn, '이미지 저장');
+    const lineups = _icDraftLineups.map(l => ({ id:l.id, name:l.name, desc:l.desc||'', imageUrl:l.imageUrl||'', youtubeUrl:l.youtubeUrl||'', wins:0, matches:0, championCount:0 }));
     await setDoc(cupRef, {
       title, description, lineups,
       creatorUid: currentUser.uid, creatorName: authorDisplayName(),
@@ -3255,6 +3493,7 @@ window.submitIdealCup = async function() {
     try { await deleteDoc(doc(db,'idealCupDrafts',currentUser.uid)); } catch(e) {}
     _icUnsavedActive = false;
     closeModal();
+    icImageSaveNotice(result);
     loadIdealCups();
   } catch(e) {
     alert('이상형월드컵 생성 중 오류가 발생했습니다: ' + e.message);
@@ -3269,122 +3508,44 @@ window.saveIdealCupDraft = async function() {
   const btn = document.getElementById('ic-draft-btn');
   btn.disabled = true; btn.textContent = '저장 중...';
   try {
-    for (let i=0; i<_icDraftLineups.length; i++) {
-      const l = _icDraftLineups[i];
-      if (l.file && !l.imageUrl) {
-        btn.textContent = `사진 업로드 중... (${i+1}/${_icDraftLineups.length})`;
-        const storageRef = ref(storage, `idealcups_drafts/${currentUser.uid}/${l.id}_${Date.now()}`);
-        await uploadBytes(storageRef, l.file);
-        l.imageUrl = await getDownloadURL(storageRef);
-        l.file = null;
-      }
-    }
-    const lineups = _icDraftLineups.map(l => ({ id:l.id, name:l.name, desc:l.desc, imageUrl:l.imageUrl||'', youtubeUrl:l.youtubeUrl||'' }));
+    await storeIcLineupImages(_icDraftLineups, `idealcups_drafts/${currentUser.uid}`, btn, '사진 업로드');
+    const lineups = _icDraftLineups.map(l => ({ id:l.id, name:l.name, desc:l.desc||'', imageUrl:l.imageUrl||'', youtubeUrl:l.youtubeUrl||'' }));
     await setDoc(doc(db,'idealCupDrafts',currentUser.uid), { title, description, lineups, updatedAt: serverTimestamp() });
+    renderIcLineupList('draft');
     alert('임시저장 되었습니다. 다음에 "월드컵 만들기"를 누르면 이어서 작성할 수 있어요.');
   } catch(e) {
     alert('임시저장 중 오류가 발생했습니다: ' + e.message);
   } finally {
-    btn.disabled = false; btn.textContent = '임시저장';
+    btn.disabled = false; btn.innerHTML = '<i class="ti ti-device-floppy"></i> 임시저장';
   }
 };
 
 // ── 이상형 월드컵 · 수정 (제작자 본인만) ───────────────────────────────
 let _icEditCupId = null;
 let _icEditLineups = [];
-let _icEditCounter = 0;
 
 window.openEditIdealCup = function(cupId) {
   const cup = idealCups.find(c=>c.id===cupId);
   if (!cup) return;
   if (!currentUser || cup.creatorUid !== currentUser.uid) { alert('제작자 본인만 수정할 수 있습니다.'); return; }
   _icEditCupId = cupId;
-  _icEditLineups = (cup.lineups||[]).map(l=>({
-    id: l.id, name: l.name, desc: l.desc||'', file: null,
+  _icEditLineups = dedupeIcLineupIds((cup.lineups||[]).map(l=>({
+    id: l.id, origId: l.id, name: l.name, desc: l.desc||'', file: null,
     youtubeUrl: l.youtubeUrl||'', imageUrl: l.imageUrl||'', previewUrl: l.imageUrl||null,
     wins: l.wins||0, matches: l.matches||0, championCount: l.championCount||0
-  }));
-  _icEditCounter = 0;
+  })));
+  _icFormEditingId.edit = null; _icOnlyBroken.edit = false;
   _icUnsavedActive = true;
   openModal(`<div class="modal-title">✏️ 이상형월드컵 수정</div>
     <input type="text" id="ic-edit-title" placeholder="제목" value="${esc(cup.title||'')}" style="width:100%;margin-bottom:8px">
     <textarea id="ic-edit-desc" placeholder="간단한 설명" style="width:100%;min-height:50px;margin-bottom:14px">${esc(cup.description||'')}</textarea>
-    <div style="font-size:11px;color:var(--text2);margin-bottom:10px">⚠️ 라인업을 삭제하면 그동안 쌓인 투표 기록(승수/우승 횟수)도 함께 사라집니다.</div>
-    <div style="font-size:12px;font-weight:600;margin-bottom:6px">라인업 추가 <span id="ic-edit-lineup-count" style="color:var(--text2);font-weight:400">0개</span></div>
-    <div style="border:0.5px solid var(--border);border-radius:var(--radius);padding:10px;margin-bottom:10px">
-      <input type="text" id="ic-edit-ln-name" placeholder="이름 (예: 유우리, 또는 김치찌개를 끓이는 티라노사우르스)" style="width:100%;margin-bottom:6px">
-      <div style="font-size:11px;color:var(--text2);margin-bottom:4px">사진 첨부 / 이미지 링크 / 유튜브 링크 중 하나를 입력해주세요.</div>
-      <div class="flex" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
-        <input type="file" id="ic-edit-ln-file" accept="image/*" style="flex:1;min-width:120px;font-size:12px">
-        <input type="text" id="ic-edit-ln-imgurl" placeholder="이미지 링크 (URL)" style="flex:1;min-width:120px">
-        <input type="text" id="ic-edit-ln-yt" placeholder="유튜브 링크" style="flex:1;min-width:120px">
-      </div>
-      <button class="btn btn-sm" onclick="addIdealCupLineupEdit()"><i class="ti ti-plus"></i> 라인업에 추가</button>
-    </div>
-    <div id="ic-edit-lineup-list" style="max-height:200px;overflow-y:auto;border:0.5px solid var(--border);border-radius:var(--radius);padding:6px;margin-bottom:14px"></div>
+    <div style="font-size:11px;color:var(--text2);margin-bottom:10px">💡 라인업 옆 <i class="ti ti-pencil"></i> 버튼으로 이름·사진을 바로 바꿀 수 있어요 (투표 기록 유지). ⚠️ 라인업을 삭제하면 그동안 쌓인 투표 기록(승수/우승 횟수)도 함께 사라집니다.</div>
+    ${icLineupFormHtml('edit')}
     <div class="flex" style="justify-content:flex-end;gap:8px">
       <button class="btn" onclick="closeModal()">취소</button>
       <button class="btn btn-primary" id="ic-edit-submit-btn" onclick="submitIdealCupEdit()">저장</button>
     </div>`);
-  renderIdealCupEditList();
-};
-
-window.addIdealCupLineupEdit = function() {
-  const name = document.getElementById('ic-edit-ln-name').value.trim();
-  if (!name) { alert('라인업 이름을 입력해주세요.'); return; }
-  const fileInput = document.getElementById('ic-edit-ln-file');
-  const file = fileInput.files[0] || null;
-  const imgUrlRaw = document.getElementById('ic-edit-ln-imgurl').value.trim();
-  const ytRaw = document.getElementById('ic-edit-ln-yt').value.trim();
-  const filledCount = [file, imgUrlRaw, ytRaw].filter(Boolean).length;
-  if (filledCount > 1) { alert('사진 첨부 / 이미지 링크 / 유튜브 링크 중 하나만 입력해주세요.'); return; }
-  if (filledCount === 0) { alert('사진을 첨부하거나, 이미지 링크 또는 유튜브 링크를 입력해주세요.'); return; }
-  let youtubeUrl = '', imageUrl = '';
-  if (ytRaw) {
-    if (!getYoutubeId(ytRaw)) { alert('유효한 유튜브 링크가 아닙니다.'); return; }
-    youtubeUrl = ytRaw;
-  } else if (imgUrlRaw) {
-    if (!/^https?:\/\//i.test(imgUrlRaw)) { alert('유효한 이미지 링크(URL)가 아닙니다.'); return; }
-    imageUrl = imgUrlRaw;
-  }
-  const id = 'E' + Date.now() + '_' + (++_icEditCounter);
-  const previewUrl = file ? URL.createObjectURL(file) : (imageUrl || null);
-  _icEditLineups.push({ id, name, desc:'', file, youtubeUrl, imageUrl, previewUrl, wins:0, matches:0, championCount:0 });
-  document.getElementById('ic-edit-ln-name').value = '';
-  fileInput.value = '';
-  document.getElementById('ic-edit-ln-imgurl').value = '';
-  document.getElementById('ic-edit-ln-yt').value = '';
-  renderIdealCupEditList();
-};
-
-function renderIdealCupEditList() {
-  const el = document.getElementById('ic-edit-lineup-list');
-  if (!el) return;
-  el.innerHTML = _icEditLineups.length === 0
-    ? `<div style="font-size:12px;color:var(--text2)">라인업이 없습니다. 2개 이상 있어야 합니다.</div>`
-    : _icEditLineups.map((l,i)=>`<div style="display:flex;align-items:center;gap:8px;padding:6px;border-bottom:0.5px solid var(--border)">
-        ${l.previewUrl
-          ? `<img src="${esc(l.previewUrl)}" style="width:36px;height:36px;border-radius:6px;object-fit:cover">`
-          : l.youtubeUrl
-            ? `<div style="width:36px;height:36px;border-radius:6px;background:var(--bg2);display:flex;align-items:center;justify-content:center"><i class="ti ti-brand-youtube" style="font-size:16px;color:var(--text2)"></i></div>`
-            : `<div style="width:36px;height:36px;border-radius:6px;background:var(--bg2);display:flex;align-items:center;justify-content:center"><i class="ti ti-photo-off" style="font-size:16px;color:var(--text2)"></i></div>`}
-        <div style="flex:1;min-width:0">
-          <div style="font-size:13px;font-weight:500">${esc(l.name)}</div>
-          ${l.matches>0?`<div style="font-size:11px;color:var(--text2)">${l.matches}전 ${l.wins}승 · 우승 ${l.championCount}회</div>`:''}
-        </div>
-        <span style="cursor:pointer;color:var(--text2);padding:0 4px" onclick="removeIdealCupLineupEdit(${i})">×</span>
-      </div>`).join('');
-  const countEl = document.getElementById('ic-edit-lineup-count');
-  if (countEl) countEl.textContent = `${_icEditLineups.length}개`;
-}
-
-window.removeIdealCupLineupEdit = function(i) {
-  const l = _icEditLineups[i];
-  if (l.matches > 0) {
-    if (!confirm(`"${l.name}"은(는) 투표 기록이 있습니다. 삭제하면 해당 기록도 함께 사라집니다. 삭제할까요?`)) return;
-  }
-  _icEditLineups.splice(i, 1);
-  renderIdealCupEditList();
+  renderIcLineupList('edit');
 };
 
 window.submitIdealCupEdit = async function() {
@@ -3392,28 +3553,30 @@ window.submitIdealCupEdit = async function() {
   const description = document.getElementById('ic-edit-desc').value.trim();
   if (!title) { alert('제목을 입력해주세요.'); return; }
   if (_icEditLineups.length < 2) { alert('라인업은 2개 이상 있어야 합니다.'); return; }
+  if (_icFormEditingId.edit && !confirm('입력폼에서 수정 중인 라인업이 있어요. "수정 완료"를 누르지 않은 내용은 반영되지 않습니다. 계속 저장할까요?')) return;
   const btn = document.getElementById('ic-edit-submit-btn');
   btn.disabled = true;
   try {
-    const lineups = [];
-    for (let i=0; i<_icEditLineups.length; i++) {
-      const l = _icEditLineups[i];
-      let imageUrl = l.imageUrl || '';
-      if (l.file) {
-        btn.textContent = `업로드 중... (${i+1}/${_icEditLineups.length})`;
-        const storageRef = ref(storage, `idealcups/${_icEditCupId}/${l.id}_${Date.now()}`);
-        await uploadBytes(storageRef, l.file);
-        imageUrl = await getDownloadURL(storageRef);
-      }
-      lineups.push({ id:l.id, name:l.name, desc:l.desc||'', imageUrl, youtubeUrl:l.youtubeUrl||'', wins:l.wins||0, matches:l.matches||0, championCount:l.championCount||0 });
-    }
+    const result = await storeIcLineupImages(_icEditLineups, `idealcups/${_icEditCupId}`, btn, '이미지 저장');
+    // 수정 팝업을 열어둔 사이에 다른 사람이 플레이한 기록이 덮어써지지 않도록 최신 투표 기록을 다시 읽어서 합침
+    const fresh = new Map();
+    try {
+      const snap = await getDoc(doc(db,'idealCups',_icEditCupId));
+      if (snap.exists()) (snap.data().lineups||[]).forEach(f => { if (!fresh.has(f.id)) fresh.set(f.id, f); });
+    } catch(e) {}
+    const lineups = _icEditLineups.map(l => {
+      const s = (l.id === l.origId && fresh.get(l.id)) || l;
+      return { id:l.id, name:l.name, desc:l.desc||'', imageUrl:l.imageUrl||'', youtubeUrl:l.youtubeUrl||'', wins:s.wins||0, matches:s.matches||0, championCount:s.championCount||0 };
+    });
     await updateDoc(doc(db,'idealCups',_icEditCupId), { title, description, lineups });
     _icUnsavedActive = false;
     closeModal();
+    icImageSaveNotice(result);
     loadIdealCups();
   } catch(e) {
     alert('수정 중 오류가 발생했습니다: ' + e.message);
     btn.disabled = false; btn.textContent = '저장';
+    renderIcLineupList('edit');
   }
 };
 
@@ -3504,7 +3667,7 @@ function renderIdealCupMedia(entry) {
     const vid = getYoutubeId(entry.youtubeUrl);
     return `<div class="ic-media-box" style="width:100%;aspect-ratio:16/9;border-radius:var(--radius);overflow:hidden;background:var(--bg2)"><iframe width="100%" height="100%" src="https://www.youtube.com/embed/${vid}" title="${esc(entry.name)}" style="border:none" allow="autoplay; encrypted-media" allowfullscreen></iframe></div>`;
   }
-  return `<div class="ic-media-box" style="width:100%;aspect-ratio:1/1;border-radius:var(--radius);overflow:hidden;background:var(--bg2);display:flex;align-items:center;justify-content:center">${entry.imageUrl?`<img src="${esc(entry.imageUrl)}" style="width:100%;height:100%;object-fit:contain">`:'<i class="ti ti-photo" style="color:var(--text2);font-size:24px"></i>'}</div>`;
+  return `<div class="ic-media-box" style="width:100%;aspect-ratio:1/1;border-radius:var(--radius);overflow:hidden;background:var(--bg2);display:flex;align-items:center;justify-content:center">${entry.imageUrl?icImgHtml(entry.imageUrl,'width:100%;height:100%;object-fit:contain',{big:true}):'<i class="ti ti-photo" style="color:var(--text2);font-size:24px"></i>'}</div>`;
 }
 
 window.chooseIdealCupWinner = function(key) {
@@ -3643,7 +3806,7 @@ window.openIdealCupRanking = async function(cupId) {
       const rate = l.matches ? Math.round((l.wins||0)/l.matches*100) : 0;
       return `<div style="display:flex;align-items:center;gap:10px;padding:8px 4px;border-bottom:0.5px solid var(--border)">
         <div style="width:22px;text-align:center;font-weight:700;color:var(--text2)">${i+1}</div>
-        <div style="width:36px;height:36px;border-radius:6px;overflow:hidden;background:var(--bg2);flex-shrink:0;display:flex;align-items:center;justify-content:center">${l.imageUrl?`<img src="${esc(l.imageUrl)}" style="width:100%;height:100%;object-fit:cover">`:l.youtubeUrl?'<i class="ti ti-brand-youtube" style="color:var(--text2);font-size:14px"></i>':'<i class="ti ti-photo-off" style="color:var(--text2);font-size:14px"></i>'}</div>
+        <div style="width:36px;height:36px;border-radius:6px;overflow:hidden;background:var(--bg2);flex-shrink:0;display:flex;align-items:center;justify-content:center">${l.imageUrl?icImgHtml(l.imageUrl,'width:100%;height:100%;object-fit:cover'):l.youtubeUrl?'<i class="ti ti-brand-youtube" style="color:var(--text2);font-size:14px"></i>':'<i class="ti ti-photo-off" style="color:var(--text2);font-size:14px"></i>'}</div>
         <div style="flex:1;min-width:0">
           <div style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.name)}</div>
           <div style="font-size:11px;color:var(--text2)">우승 ${l.championCount||0}회 · 매치 승률 ${rate}% (${l.wins||0}/${l.matches||0})</div>
@@ -3733,6 +3896,7 @@ window.deleteRollingMessage = async function(id, memberId) {
 };
 
 const UPDATES=[
+  {version:'v4.19.0',date:'2026.12.01',items:['이상형월드컵 이미지 링크가 엑스박스로 바뀌던 문제 대응 — 링크로 넣은 이미지는 이제 앱 저장소에 복사해서 보관하므로, 원본 사이트에서 사진이 지워지거나 주소가 바뀌어도 계속 보임. 이미 만들어둔 월드컵은 "수정" → "저장"을 한 번 누르면 아직 살아있는 링크 이미지가 모두 보관됨 (일부 사이트는 복사를 막아둬서 링크로만 저장되며, 이 경우 따로 안내)','이상형월드컵 수정 화면에서 라인업 옆 ✏️ 버튼으로 이름·사진·링크를 바로 바꿀 수 있음 — 더 이상 삭제 후 다시 추가할 필요 없고, 투표 기록(승수·우승 횟수)도 그대로 유지. 만들기 화면에서도 같은 방식으로 수정 가능','이미지가 깨진 라인업은 수정 화면에서 빨간색으로 표시되고 "깨진 것만 보기"로 모아볼 수 있음. 목록·플레이·랭킹 화면에서는 엑스박스 대신 "이미지를 불러올 수 없어요" 표시','이미지 링크를 추가할 때 열리지 않는 링크는 바로 알려줌, 다른 사이트에서 퍼가는 것을 막는 일부 사이트 이미지도 보이도록 개선','[버그 수정] 만들기 중 라인업을 삭제하고 임시저장 → 불러오기 후 새로 추가하면 라인업 id가 겹쳐 투표 기록이 엉뚱한 라인업에 쌓일 수 있던 문제 수정','[버그 수정] 수정 화면을 열어둔 사이에 다른 회원이 플레이한 투표 기록이 수정 저장 시 덮어써지던 문제 수정']},
   {version:'v4.18.1',date:'2026.11.30',items:['[버그 수정] 이미 프로필이 연결된 계정으로 로그인해도 "내 프로필 연결" 팝업이 뜨던 문제 수정 — 로그인 0.6초 뒤에 무조건 연결 여부를 확인해서, 휴대폰처럼 회원 명단이 늦게 도착하면 연결 안 된 계정으로 잘못 판단하고 빈 명단과 함께 팝업이 떴음. 이제 회원 명단을 실제로 받은 뒤에만 확인','연결 요청을 이미 보낸 상태면 팝업 대신 안내만 표시, 연결 팝업이 떠 있는 동안 운영진이 승인하면 팝업이 자동으로 닫힘, 명단을 불러오기 전에 "내 프로필 연결"을 누르면 잠시 후 다시 눌러달라고 안내']},
   {version:'v4.18.0',date:'2026.10.04',items:['화면 효과 추가 — 탭을 옮길 때 내용이 부드럽게 떠오르고, 팝업이 열리고 닫힐 때 자연스럽게 나타났다 사라지도록 변경','저장·삭제·복사 등을 하면 화면 아래에 잠깐 결과 알림(토스트)이 떴다 사라짐','앱을 처음 열 때 빈 화면 대신 🎤 로딩 화면 표시, 다크 모드도 첫 화면부터 바로 적용','오늘 있는 벙은 대시보드에 "오늘 · D-DAY"로 강조, 벙 목록에는 "오늘" 배지가 은은하게 깜빡임','참석자 태그가 추가될 때 톡 튀어나오는 효과, 통계·명예의 전당 막대그래프가 차오르는 효과, 카드에 마우스를 올리면 살짝 떠오르는 효과','다크/라이트 모드 전환 시 색이 부드럽게 바뀜, 버튼을 누르면 살짝 눌리는 느낌 추가, 저장 중인 버튼에는 로딩 표시','기기에서 "동작 줄이기"를 켜둔 경우에는 애니메이션이 자동으로 꺼짐']},
   {version:'v4.17.0',date:'2026.10.04',items:['유령 현황 기준 통일 — 기산일이 지난 뒤 정리를 마치기 전까지는 대시보드·회원 명단·유령 정리 탭이 모두 "이번 정리" 기준으로 표시되고, 초기화(또는 "이미 정리했어요")를 누르면 "다음 정리" 기준 미리보기로 바뀜 (예전에는 기산일 다음 날부터 지난주에 온 회원까지 전부 유령 대상으로 보였음). 정리 완료 상태는 서버에 저장되어 다른 운영진 화면에도 반영 (저장 권한이 없으면 완료를 누른 기기에만 반영된다고 알려줌), 실수로 완료했으면 "완료 취소"로 되돌릴 수 있음','운영진에게는 이번 정리가 남아 있으면 대시보드 상단에 "정리하기" 안내 표시, 다음 정리일까지 남은 날짜를 달력 날짜 기준으로 정확히 계산','벙 목록을 월별로 묶어 보여주고 벙 이름·장소·참석자(별명 포함)로 검색 가능, 예정 벙에는 D-day 표시','벙 추가·수정 시 예전에 입력했던 장소·시간·주제를 자동완성으로 추천, 벙 이름을 비워두면 "10월 4일 번개"처럼 자동으로 지어짐','캘린더에서 날짜를 누르면 그날 벙을 바로 추가(운영진), "오늘" 버튼으로 이번 달로 바로 이동, 벙 상세에서 바로 수정 가능','회원 명단에서 이름을 누르면 그 회원 프로필로 이동, 회원 수 표시, 검색은 이름·별명 모두에서 대소문자 무시','지금 보던 탭이 주소 끝(#members 등)에 기억되어 새로고침해도 그대로 유지되고, 휴대폰 뒤로가기로 이전 탭으로 돌아가거나 열린 팝업만 닫을 수 있음. Esc 키로도 팝업 닫기','갤러리 사진 크게 보기에서 좌우 버튼·키보드 화살표·스와이프로 사진 넘기기','공지사항 빨간 점은 마지막으로 확인한 뒤 새 공지가 올라왔을 때만 표시','통계 탭의 "최근 2개월"을 오늘 기준 최근 두 달로 변경 (기산일 직후에는 기간이 며칠뿐이라 통계가 거의 비어 보이던 문제)','백업 파일에 게시글·플레이리스트·시즌 업적·정산 내역까지 함께 저장','휴대폰에서 입력칸을 누를 때 화면이 확대되던 문제 방지, 금액 입력칸은 숫자 키패드로 열림','카카오톡 인앱 브라우저처럼 복사 기능이 막힌 환경에서도 공지·정산·회고·퇴출 메시지 복사가 되도록 보완','오늘의 노래 추천에 유튜브 링크가 있으면 바로 듣기 링크 표시, 연결이 끊기면 상단 상태줄에 오류 표시']},
