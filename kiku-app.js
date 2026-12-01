@@ -560,7 +560,7 @@ function renderEditPostImagePreview() {
   const el = document.getElementById('ep-image-preview');
   if (!el) return;
   const existingHtml = editPostExistingImages.map((url,i) => `<div style="position:relative">
-    <img src="${esc(url)}" style="width:60px;height:60px;object-fit:cover;border-radius:var(--radius)">
+    <img ${imgSrcAttr(url)} style="width:60px;height:60px;object-fit:cover;border-radius:var(--radius)">
     <span style="position:absolute;top:-6px;right:-6px;background:var(--danger);color:#fff;border-radius:50%;width:18px;height:18px;font-size:11px;display:flex;align-items:center;justify-content:center;cursor:pointer" onclick="removeEditPostImage(${i},true)">×</span>
   </div>`).join('');
   const newHtml = editPostImageFiles.map((f,i) => `<div style="position:relative">
@@ -587,9 +587,7 @@ window.handleEditPostImageSelect = function(input) {
 async function uploadPostImages(files) {
   const urls = [];
   for (const file of files) {
-    const storageRef = ref(storage, `posts/${Date.now()}_${Math.random().toString(36).slice(2)}_${file.name}`);
-    await uploadBytes(storageRef, file);
-    urls.push(await getDownloadURL(storageRef));
+    urls.push(await uploadImage(file, `posts/${Date.now()}_${Math.random().toString(36).slice(2)}_${file.name}`, { maxSide: 1600 }));
   }
   return urls;
 }
@@ -605,7 +603,7 @@ function renderPostBodyWithImages(content, images) {
     } else {
       const imgIdx = parseInt(parts[i]) - 1;
       const url = (images||[])[imgIdx];
-      if (url) html += `<img src="${esc(url)}" style="max-width:100%;border-radius:var(--radius-lg);margin:10px 0;display:block" loading="lazy">`;
+      if (url) html += `<img ${imgSrcAttr(url)} style="max-width:100%;border-radius:var(--radius-lg);margin:10px 0;display:block" loading="lazy">`;
     }
   }
   return html;
@@ -1309,7 +1307,7 @@ window.openEditMyProfile = function(id) {
     <div class="form-group"><label>닉네임</label><input type="text" id="mp-name" value="${esc(m.name)}"></div>
     <div class="form-group"><label>프로필 사진</label>
       <div class="flex" style="gap:10px;align-items:center">
-        ${m.photoURL?`<img src="${esc(m.photoURL)}" style="width:44px;height:44px;border-radius:50%;object-fit:cover">`:''}
+        ${m.photoURL?`<img ${imgSrcAttr(m.photoURL)} style="width:44px;height:44px;border-radius:50%;object-fit:cover">`:''}
         <input type="file" id="mp-photo" accept="image/*" style="flex:1">
       </div>
     </div>
@@ -1340,11 +1338,10 @@ window.saveMyProfile = async function(id) {
   try {
     if (file) {
       statusEl.textContent = '사진 업로드 중...';
-      const storageRef = ref(storage, `profiles/${id}_${Date.now()}_${file.name}`);
-      await uploadBytes(storageRef, file);
-      updates.photoURL = await getDownloadURL(storageRef);
+      updates.photoURL = await uploadImage(file, `profiles/${id}_${Date.now()}_${file.name}`, { maxSide: 480, quality: 0.85 });
     }
     await updateDoc(doc(db, 'members', id), updates);
+    if (file && m.photoURL && m.photoURL !== updates.photoURL) deleteKkImage(m.photoURL); // DB에 있던 예전 프로필 사진 정리
     closeModal();
     toast('프로필을 저장했어요');
     // 보고 있던 내 프로필 화면도 바로 갱신 (예전에는 다른 화면에 갔다 와야 바뀌었음)
@@ -2190,36 +2187,183 @@ window.submitCheckin = async function(id) {
   } catch (e) { msg.textContent = '저장하지 못했어요: ' + e.message; }
 };
 
+// ── 사진 저장소 (Storage가 막히면 DB에 줄여서 저장) ───────────────────────
+// 2026년 2월부터 Firebase 무료(Spark) 요금제 프로젝트는 Storage(사진 저장소)를 쓸 수 없어서
+// 사진을 올리면 "storage/quota-exceeded" 오류가 남. (요금제를 Blaze로 올리면 다시 쓸 수 있음)
+// 그래서 Storage에 올리다 실패하면 사진을 알맞게 줄여서 Firestore(imageStore 컬렉션)에 저장하고,
+// 글·라인업·프로필에는 "kkimg:문서ID" 주소를 넣어둔다. 화면에 그릴 때 이 주소를 실제 사진으로 채운다.
+const KKIMG = 'kkimg:';
+const KK_BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const STORAGE_BLOCK_KEY = 'kiku-storage-blocked';
+let _storageBlockedAt = 0;
+function storageBlocked() {
+  let t = _storageBlockedAt;
+  try { t = Math.max(t, +localStorage.getItem(STORAGE_BLOCK_KEY) || 0); } catch (e) {}
+  return Date.now() - t < 12 * 3600e3; // 12시간 뒤엔 Storage를 다시 시도 (그새 요금제를 바꿨을 수 있음)
+}
+function markStorageBlocked() { _storageBlockedAt = Date.now(); try { localStorage.setItem(STORAGE_BLOCK_KEY, String(_storageBlockedAt)); } catch (e) {} }
+function isStorageBlockError(e) {
+  const code = String(e?.code || ''), msg = String(e?.message || '');
+  return /quota-exceeded|unauthorized|unauthenticated|unknown|retry-limit-exceeded|project-not-found|bucket-not-found/.test(code) || /quota|billing|402|403/i.test(msg);
+}
+function isKkImg(u) { return typeof u === 'string' && u.startsWith(KKIMG); }
+
+// 사진을 화면용 크기로 줄여서 data URL로 (DB 문서 하나의 한도 1MB 안에 들어가게)
+async function shrinkImageToDataUrl(blob, maxSide = 1600, quality = 0.82) {
+  if (blob.type === 'image/gif' && blob.size < 600000) { // 작은 움짤은 그대로 (움직임 유지)
+    return await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(fr.error); fr.readAsDataURL(blob); });
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error('사진을 읽을 수 없어요 (지원하지 않는 형식일 수 있어요. JPG·PNG로 바꿔서 올려주세요)'));
+      im.src = url;
+    });
+    const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    if (!W || !H) throw new Error('사진 크기를 알 수 없어요');
+    let side = maxSide, q = quality, out = '';
+    for (let k = 0; k < 7; k++) {
+      const sc = Math.min(1, side / Math.max(W, H));
+      const cw = Math.max(1, Math.round(W * sc)), ch = Math.max(1, Math.round(H * sc));
+      const cv = document.createElement('canvas');
+      cv.width = cw; cv.height = ch;
+      const ctx = cv.getContext('2d');
+      ctx.drawImage(img, 0, 0, cw, ch);
+      out = cv.toDataURL('image/webp', q);
+      if (!out.startsWith('data:image/webp')) { // WebP를 못 만드는 브라우저(아이폰 Safari 등)는 JPG로, 투명한 곳은 흰색
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, cw, ch);
+        out = cv.toDataURL('image/jpeg', q);
+      }
+      if (out.length <= 880000) return out;
+      side = Math.round(side * 0.75); q = Math.max(0.5, q - 0.08);
+    }
+    throw new Error('사진이 너무 커서 저장할 수 없어요');
+  } finally { URL.revokeObjectURL(url); }
+}
+async function saveImageToDb(blob, folder, opts = {}) {
+  const data = await shrinkImageToDataUrl(blob, opts.maxSide || 1600, opts.quality || 0.82);
+  const id = `${String(folder || 'img').replace(/[^\w-]/g, '').slice(0, 20) || 'img'}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  await setDoc(doc(db, 'imageStore', id), { data, folder: folder || '', bytes: data.length, createdAt: serverTimestamp(), byUid: currentUser?.uid || null });
+  _kkImgData.set(id, data);
+  return KKIMG + id;
+}
+// 사진 올리기 공통: Storage에 먼저 올려보고, 막혀 있으면 DB에. 결과는 <img>에 쓰는 주소(https://… 또는 kkimg:…)
+async function uploadImage(blob, path, opts = {}) {
+  if (!storageBlocked()) {
+    try {
+      const r = ref(storage, path);
+      await uploadBytes(r, blob);
+      return await getDownloadURL(r);
+    } catch (e) {
+      console.warn('Storage에 올리지 못해서 DB에 저장합니다:', e.code || e.message);
+      if (isStorageBlockError(e)) markStorageBlocked();
+    }
+  }
+  return await saveImageToDb(blob, path.split('/')[0], opts);
+}
+async function deleteKkImage(u) {
+  if (!isKkImg(u)) return;
+  const id = u.slice(KKIMG.length);
+  _kkImgData.delete(id);
+  try { await deleteDoc(doc(db, 'imageStore', id)); } catch (e) {}
+}
+
+// DB 사진 보여주기: <img>에는 우선 투명 그림을 두고(data-kkimg), 사진 문서를 받아오면 채움 (한 번 받은 건 기억)
+const _kkImgData = new Map(); // id → data URL
+const _kkImgWait = new Map(); // id → 받아오는 중인 Promise
+function kkImgValid(d) { return typeof d === 'string' && /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(d); }
+function fetchKkImg(id) {
+  if (_kkImgData.has(id)) return Promise.resolve(_kkImgData.get(id));
+  if (!_kkImgWait.has(id)) {
+    _kkImgWait.set(id, getDoc(doc(db, 'imageStore', id)).then(s => {
+      const d = s.exists() ? s.data().data : null;
+      if (kkImgValid(d)) { _kkImgData.set(id, d); return d; }
+      return null;
+    }).catch(() => null).finally(() => _kkImgWait.delete(id)));
+  }
+  return _kkImgWait.get(id);
+}
+// <img>의 src 속성 문자열 (일반 주소는 그대로)
+function imgSrcAttr(u) {
+  if (!isKkImg(u)) return `src="${esc(u)}"`;
+  const id = u.slice(KKIMG.length), d = _kkImgData.get(id);
+  return d ? `src="${d}" data-kkorig="${esc(u)}"` : `src="${KK_BLANK}" data-kkimg="${esc(id)}" data-kkorig="${esc(u)}"`;
+}
+function setImgSrc(img, u) {
+  if (!img) return;
+  if (!isKkImg(u)) { img.removeAttribute('data-kkimg'); img.removeAttribute('data-kkorig'); img.src = u; return; }
+  img.dataset.kkorig = u;
+  const id = u.slice(KKIMG.length);
+  if (_kkImgData.has(id)) { img.removeAttribute('data-kkimg'); img.src = _kkImgData.get(id); return; }
+  img.src = KK_BLANK;
+  img.dataset.kkimg = id;
+  fillKkImages();
+}
+let _kkFillQueued = false;
+function fillKkImages() {
+  if (_kkFillQueued) return;
+  _kkFillQueued = true;
+  queueMicrotask(() => {
+    _kkFillQueued = false;
+    document.querySelectorAll('img[data-kkimg]').forEach(img => {
+      const id = img.dataset.kkimg;
+      if (img._kkLoading === id) return;
+      img._kkLoading = id;
+      fetchKkImg(id).then(d => {
+        img._kkLoading = null;
+        if (img.dataset.kkimg !== id) return; // 그새 다른 사진으로 바뀜
+        img.removeAttribute('data-kkimg');
+        img.src = d || 'data:,'; // 못 받으면 깨진 그림 → 화면마다 있는 "이미지를 불러올 수 없어요" 대체 표시가 동작
+      });
+    });
+  });
+}
+new MutationObserver(muts => { if (muts.some(m => m.addedNodes.length)) fillKkImages(); }).observe(document.documentElement, { childList: true, subtree: true });
+
 // ── 갤러리 ────────────────────────────────────────────────────────
+// 예전 사진: Storage의 gallery/ 폴더, Storage가 막힌 뒤 올린 사진: DB의 galleryPhotos (작은 미리보기 + 원본 사진 주소)
 let galleryFiles = [];
+let galleryStorageNote = '';
 window.loadGallery = async function() {
   const el = document.getElementById('gallery-grid');
   if (!el) return;
   el.innerHTML = '<div style="color:var(--text2);font-size:13px">불러오는 중...</div>';
-  try {
-    const listRef = ref(storage, 'gallery/');
-    const res = await listAll(listRef);
-    galleryFiles = await Promise.all(res.items.map(async item => ({
-      ref: item, name: item.name,
-      url: await getDownloadURL(item)
-    })));
-    galleryFiles.reverse();
-    renderGallery();
-  } catch(e) {
-    el.innerHTML = '<div style="color:var(--text2);font-size:13px">갤러리 불러오기 실패</div>';
+  const list = [];
+  let storageOk = false, dbOk = false;
+  galleryStorageNote = '';
+  if (!storageBlocked()) {
+    try {
+      const res = await listAll(ref(storage, 'gallery/'));
+      list.push(...await Promise.all(res.items.map(async item => ({ ref: item, name: item.name, url: await getDownloadURL(item), t: parseInt(item.name, 10) || 0 }))));
+      storageOk = true;
+    } catch (e) { if (isStorageBlockError(e)) markStorageBlocked(); }
   }
+  if (!storageOk) galleryStorageNote = '📦 Firebase 사진 저장소(Storage)를 지금 쓸 수 없어서, 새로 올리는 사진은 앱 DB에 알맞은 크기로 줄여서 저장해요. 예전에 Storage에 올린 사진은 Firebase 요금제를 Blaze로 바꾸면 다시 보여요.';
+  try {
+    const snap = await getDocs(collection(db, 'galleryPhotos'));
+    snap.docs.forEach(d => { const x = d.data(); list.push({ dbId: d.id, name: x.name || '', url: x.full || x.thumb || '', thumb: x.thumb || '', t: (x.createdAt?.seconds || 0) * 1000 || Date.now() }); });
+    dbOk = true;
+  } catch (e) {}
+  if (!storageOk && !dbOk) { el.innerHTML = '<div style="color:var(--text2);font-size:13px">갤러리 불러오기 실패</div>'; return; }
+  galleryFiles = list.filter(f => f.url).sort((a, b) => b.t - a.t);
+  renderGallery();
 };
 
 function renderGallery() {
   const el = document.getElementById('gallery-grid');
   if (!el) return;
+  const note = galleryStorageNote ? `<div style="grid-column:1/-1;font-size:12px;line-height:1.6;color:var(--text2);background:var(--bg2);border-radius:var(--radius);padding:8px 10px">${esc(galleryStorageNote)}</div>` : '';
   if (galleryFiles.length === 0) {
-    el.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><i class="ti ti-photo-off"></i>사진이 없습니다.</div>';
+    el.innerHTML = note + '<div class="empty-state" style="grid-column:1/-1"><i class="ti ti-photo-off"></i>사진이 없습니다.</div>';
     return;
   }
-  el.innerHTML = galleryFiles.map((f,i) => `
+  el.innerHTML = note + galleryFiles.map((f,i) => `
     <div class="gallery-tile" style="position:relative;aspect-ratio:1;overflow:hidden;border-radius:var(--radius-lg);background:var(--bg2);border:0.5px solid var(--border);cursor:pointer" onclick="openLightbox(${i})">
-      <img src="${esc(f.url)}" style="width:100%;height:100%;object-fit:cover" loading="lazy" alt="${esc(f.name)}">
+      <img ${imgSrcAttr(f.thumb || f.url)} style="width:100%;height:100%;object-fit:cover" loading="lazy" alt="${esc(f.name)}">
       ${isAdmin ? `<button onclick="event.stopPropagation();deletePhoto(${i})" style="position:absolute;top:6px;right:6px;background:rgba(0,0,0,0.55);color:#fff;border:none;border-radius:50%;width:26px;height:26px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:12px" class="del-btn edit-only"><i class="ti ti-x"></i></button>` : ''}
     </div>`).join('');
 }
@@ -2239,7 +2383,7 @@ window.stepLightbox = function(dir) {
   lightboxIdx = (lightboxIdx + dir + galleryFiles.length) % galleryFiles.length;
   const img = document.getElementById('kiku-lightbox-img');
   const counter = document.getElementById('kiku-lightbox-count');
-  if (img) { img.style.opacity = '0'; setTimeout(() => { img.src = galleryFiles[lightboxIdx].url; img.style.opacity = '1'; }, 120); }
+  if (img) { img.style.opacity = '0'; setTimeout(() => { setImgSrc(img, galleryFiles[lightboxIdx].url); img.style.opacity = '1'; }, 120); }
   if (counter) counter.textContent = `${lightboxIdx + 1} / ${galleryFiles.length}`;
 };
 window.openLightbox = function(idx) {
@@ -2255,7 +2399,7 @@ window.openLightbox = function(idx) {
     ${galleryFiles.length > 1 ? `<button onclick="stepLightbox(-1)" aria-label="이전 사진" style="${navBtn};left:1rem"><i class="ti ti-chevron-left"></i></button>
     <button onclick="stepLightbox(1)" aria-label="다음 사진" style="${navBtn};right:1rem"><i class="ti ti-chevron-right"></i></button>
     <div id="kiku-lightbox-count" style="position:absolute;bottom:1rem;left:0;right:0;text-align:center;color:rgba(255,255,255,.75);font-size:12px">${idx + 1} / ${galleryFiles.length}</div>` : ''}
-    <img id="kiku-lightbox-img" src="${esc(galleryFiles[idx].url)}" style="max-width:100%;max-height:90vh;object-fit:contain;border-radius:var(--radius);transition:opacity .12s ease;animation:kk-modal-in .25s ease backwards" alt="">`;
+    <img id="kiku-lightbox-img" ${imgSrcAttr(galleryFiles[idx].url)} style="max-width:100%;max-height:90vh;object-fit:contain;border-radius:var(--radius);transition:opacity .12s ease;animation:kk-modal-in .25s ease backwards" alt="">`;
   lb.addEventListener('click', e => { if (e.target === lb) closeLightbox(); });
   let touchX = null;
   lb.addEventListener('touchstart', e => { touchX = e.touches[0].clientX; }, {passive: true});
@@ -2280,8 +2424,22 @@ window.uploadPhotos = async function(event) {
   try {
     for (let i = 0; i < files.length; i++) {
       statusText.textContent = `업로드 중... (${i+1}/${files.length}) ${files[i].name}`;
-      const storageRef = ref(storage, `gallery/${Date.now()}_${files[i].name}`);
-      await uploadBytes(storageRef, files[i]);
+      let stored = false;
+      if (!storageBlocked()) {
+        try {
+          await uploadBytes(ref(storage, `gallery/${Date.now()}_${files[i].name}`), files[i]);
+          stored = true;
+        } catch (e) {
+          console.warn('Storage에 올리지 못해서 DB에 저장합니다:', e.code || e.message);
+          if (isStorageBlockError(e)) markStorageBlocked();
+        }
+      }
+      if (!stored) {
+        // Storage가 막힘 → 원본은 줄여서 DB에, 목록용 작은 미리보기는 목록 문서에 같이
+        const full = await saveImageToDb(files[i], 'gallery', { maxSide: 1600 });
+        const thumb = await shrinkImageToDataUrl(files[i], 360, 0.72);
+        await addDoc(collection(db, 'galleryPhotos'), { full, thumb, name: files[i].name, createdAt: serverTimestamp(), byUid: currentUser?.uid || null });
+      }
       done++;
     }
     statusText.textContent = '업로드 완료!';
@@ -2298,7 +2456,9 @@ window.uploadPhotos = async function(event) {
 
 window.deletePhoto = async function(idx) {
   if (!confirm(`사진을 삭제할까요?`)) return;
-  await deleteObject(galleryFiles[idx].ref);
+  const f = galleryFiles[idx];
+  if (f.dbId) { await deleteDoc(doc(db, 'galleryPhotos', f.dbId)); await deleteKkImage(f.url); }
+  else await deleteObject(f.ref);
   galleryFiles.splice(idx, 1);
   renderGallery();
   toast('사진을 삭제했어요', 'info');
@@ -2910,7 +3070,7 @@ function renderDashboard() {
     mvpEl.innerHTML = `<div style="background:var(--bg);border:0.5px solid var(--border);border-radius:var(--radius-lg);padding:1rem">
       <div style="font-size:12px;font-weight:500;color:var(--text2);letter-spacing:0.4px;text-transform:uppercase;margin-bottom:10px">⭐ 이달의 MVP</div>
       ${mvp?`<div style="display:flex;align-items:center;gap:10px">
-        ${mvp.photoURL?`<img src="${esc(mvp.photoURL)}" style="width:40px;height:40px;border-radius:50%;object-fit:cover;flex-shrink:0">`:`<div style="width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,var(--warn-bg),var(--info-bg));display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:500;flex-shrink:0">${esc([...mvp.name][0]||'')}</div>`}
+        ${mvp.photoURL?`<img ${imgSrcAttr(mvp.photoURL)} style="width:40px;height:40px;border-radius:50%;object-fit:cover;flex-shrink:0">`:`<div style="width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,var(--warn-bg),var(--info-bg));display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:500;flex-shrink:0">${esc([...mvp.name][0]||'')}</div>`}
         <div><div style="font-weight:500">${esc(mvp.name)}</div><div style="font-size:12px;color:var(--text2);margin-top:2px">이번 달 ${mvp.count}/${mvp.total}회 참석</div></div>
         <div style="margin-left:auto;font-size:22px">🏆</div>
       </div>`:`<div style="font-size:13px;color:var(--text2)">이번 달 벙 기록 없음</div>`}
@@ -3385,7 +3545,7 @@ window.goStatsMonth = function(ym) {
 function avatarHtml(m, size) {
   const fs = Math.round(size * 0.42);
   return m?.photoURL
-    ? `<img src="${esc(m.photoURL)}" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;flex-shrink:0">`
+    ? `<img ${imgSrcAttr(m.photoURL)} style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;flex-shrink:0">`
     : `<div style="width:${size}px;height:${size}px;border-radius:50%;flex-shrink:0;background:linear-gradient(135deg,var(--warn-bg),var(--info-bg));display:flex;align-items:center;justify-content:center;font-size:${fs}px;font-weight:500">${esc([...(m?.name||'?')][0])}</div>`;
 }
 
@@ -4522,7 +4682,7 @@ function renderProfileList() {
       const grade=getMemberGrade(rate);
       const achvCount=getAchievements(m).filter(a=>a.unlocked).length;
       return `<div class="profile-grid-card" data-search="${esc(memberKeys(m).join('|'))}" onclick="openProfile('${m.id}')">
-        ${m.photoURL?`<img src="${esc(m.photoURL)}" style="width:44px;height:44px;border-radius:50%;object-fit:cover;margin-bottom:8px">`:`<div style="width:44px;height:44px;border-radius:50%;background:linear-gradient(135deg,var(--purple-bg),var(--info-bg));display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:500;margin-bottom:8px">${esc([...(m.name||'?')][0])}</div>`}
+        ${m.photoURL?`<img ${imgSrcAttr(m.photoURL)} style="width:44px;height:44px;border-radius:50%;object-fit:cover;margin-bottom:8px">`:`<div style="width:44px;height:44px;border-radius:50%;background:linear-gradient(135deg,var(--purple-bg),var(--info-bg));display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:500;margin-bottom:8px">${esc([...(m.name||'?')][0])}</div>`}
         <div style="font-size:13px;font-weight:500;margin-bottom:4px">${esc(m.name)}</div>
         <div style="font-size:11px;padding:2px 6px;border-radius:var(--radius);background:${grade.bg};color:${grade.color};font-weight:500;display:inline-block;margin-bottom:6px">${grade.label}</div>
         <div style="font-size:11px;color:var(--text2)">${rate}% · 업적 ${achvCount}개</div>
@@ -4562,7 +4722,7 @@ function renderMemberProfile(id) {
   ${isMyProfile?`<button class="btn btn-sm btn-primary" onclick="openEditMyProfile('${m.id}')"><i class="ti ti-edit"></i> 내 프로필 수정</button>`:''}</div></div>
   <div class="profile-card">
     <div style="display:flex;align-items:center;gap:16px;margin-bottom:16px">
-      ${m.photoURL?`<img src="${esc(m.photoURL)}" style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex-shrink:0">`:`<div class="profile-avatar">${esc([...(m.name||'?')][0])}</div>`}
+      ${m.photoURL?`<img ${imgSrcAttr(m.photoURL)} style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex-shrink:0">`:`<div class="profile-avatar">${esc([...(m.name||'?')][0])}</div>`}
       <div><div style="font-size:20px;font-weight:500">${esc(m.name)}</div>
       ${aliases.length?`<div style="margin-top:3px">${aliases.map(a=>`<span class="alias-chip">${esc(a)}</span>`).join('')}</div>`:''}
       <div style="margin-top:4px"><span style="font-size:12px;padding:3px 10px;border-radius:20px;background:${grade.bg};color:${grade.color};font-weight:500">${grade.label}</span></div>
@@ -4626,7 +4786,7 @@ function renderMemberProfile(id) {
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         ${coRanking.map((c,i)=>`<div style="display:flex;align-items:center;gap:8px;background:var(--bg2);border-radius:var(--radius);padding:8px 12px">
           <span style="font-size:13px">${['🥇','🥈','🥉'][i]}</span>
-          ${c.photoURL?`<img src="${esc(c.photoURL)}" style="width:28px;height:28px;border-radius:50%;object-fit:cover">`:`<div style="width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,var(--purple-bg),var(--info-bg));display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:500">${esc([...(c.name||'?')][0])}</div>`}
+          ${c.photoURL?`<img ${imgSrcAttr(c.photoURL)} style="width:28px;height:28px;border-radius:50%;object-fit:cover">`:`<div style="width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,var(--purple-bg),var(--info-bg));display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:500">${esc([...(c.name||'?')][0])}</div>`}
           <div><div style="font-size:12px;font-weight:500">${esc(c.name)}</div><div style="font-size:11px;color:var(--text2)">${c.count}번 같이 참석</div></div>
         </div>`).join('')}
       </div>
@@ -5381,7 +5541,9 @@ function renderIdealCupCard(c) {
 window.deleteIdealCup = async function(id) {
   if (!confirm('이 이상형월드컵을 삭제할까요? 등록된 사진도 함께 삭제됩니다.')) return;
   try {
+    const cup = idealCups.find(c => c.id === id);
     await deleteDoc(doc(db,'idealCups',id));
+    (cup?.lineups || []).forEach(l => deleteKkImage(l.imageUrl)); // DB에 저장된 라인업 사진 정리
     try {
       const folderRef = ref(storage, `idealcups/${id}`);
       const list = await listAll(folderRef);
@@ -5399,7 +5561,7 @@ window.deleteIdealCup = async function(id) {
 // 바로 못 받으면 공개 이미지 중계 서버(wsrv.nl)를 거쳐 한 번 더 시도한다.
 const IC_IMG_PROXY = 'https://wsrv.nl/?n=-1&url=';
 
-function isIcStoredUrl(url) { return /^https:\/\/firebasestorage\.googleapis\.com\//i.test(url || ''); }
+function isIcStoredUrl(url) { return isKkImg(url) || /^https:\/\/firebasestorage\.googleapis\.com\//i.test(url || ''); }
 function isIcExternalImage(url) { return !!url && /^https?:\/\//i.test(url) && !isIcStoredUrl(url); }
 
 async function fetchIcImageBlob(url) {
@@ -5438,16 +5600,13 @@ async function storeIcLineupImage(l, folder) {
     blob = await fetchIcImageBlob(l.imageUrl);
     if (!blob) { l.linkOnly = true; return l.imageUrl; }
     try {
-      const storageRef = ref(storage, `${folder}/${l.id}_${Date.now()}`);
-      await uploadBytes(storageRef, blob);
-      l.imageUrl = await getDownloadURL(storageRef);
+      l.imageUrl = await uploadImage(blob, `${folder}/${l.id}_${Date.now()}`, { maxSide: 900 });
     } catch (e) { l.linkOnly = true; }
     return l.imageUrl;
   }
   if (!blob) return l.imageUrl || '';
-  const storageRef = ref(storage, `${folder}/${l.id}_${Date.now()}`);
-  await uploadBytes(storageRef, blob);
-  l.imageUrl = await getDownloadURL(storageRef);
+  // Storage가 막혀 있으면 uploadImage가 사진을 줄여서 DB에 저장함 (storage/quota-exceeded 오류로 만들기가 멈추던 문제)
+  l.imageUrl = await uploadImage(blob, `${folder}/${l.id}_${Date.now()}`, { maxSide: 900 });
   l.file = null; l.linkOnly = false;
   return l.imageUrl;
 }
@@ -5466,7 +5625,7 @@ window.icImgFallback = function(img, big) {
 };
 // referrerpolicy="no-referrer": 다른 사이트에서 퍼가는 걸 막는(핫링크 차단) 사이트 중 일부는 이것만으로 다시 보임
 function icImgHtml(url, style, opts = {}) {
-  return `<img src="${esc(url)}" style="${style}" referrerpolicy="no-referrer"${opts.lazy?' loading="lazy"':''} onerror="icImgFallback(this,${opts.big?'true':'false'})">`;
+  return `<img ${imgSrcAttr(url)} style="${style}" referrerpolicy="no-referrer"${opts.lazy?' loading="lazy"':''} onerror="icImgFallback(this,${opts.big?'true':'false'})">`;
 }
 
 // ── 이상형 월드컵 · 라인업 입력폼/목록 (만들기·수정 팝업 공통) ──────────────────
@@ -5513,7 +5672,7 @@ function icLineupRowHtml(mode, l, isEditing) {
   const thumb = l._broken
     ? `<div style="${box};background:var(--danger-bg)" title="이미지를 불러올 수 없어요"><i class="ti ti-photo-off" style="font-size:16px;color:var(--danger)"></i></div>`
     : l.previewUrl
-      ? `<img src="${esc(l.previewUrl)}" style="width:36px;height:36px;border-radius:6px;flex-shrink:0;object-fit:cover" referrerpolicy="no-referrer" onerror="icLineupImgBroken(this,'${mode}',${jsArg(l.id)})">`
+      ? `<img ${imgSrcAttr(l.previewUrl)} style="width:36px;height:36px;border-radius:6px;flex-shrink:0;object-fit:cover" referrerpolicy="no-referrer" onerror="icLineupImgBroken(this,'${mode}',${jsArg(l.id)})">`
       : `<div style="${box};background:var(--bg2)"><i class="ti ti-${l.youtubeUrl?'brand-youtube':'photo-off'}" style="font-size:16px;color:var(--text2)"></i></div>`;
   const sub = [];
   if (l._broken) sub.push(`<span style="color:var(--danger)">이미지 깨짐 · <i class="ti ti-pencil"></i> 눌러서 교체</span>`);
@@ -5564,7 +5723,7 @@ window.icLineupImgBroken = function(img, mode, id) {
   img.onerror = null;
   const l = IC_FORMS[mode]?.list().find(x => x.id === id);
   // 그새 이미지를 교체했거나 목록이 다시 그려진 경우(예전 img의 에러)는 무시
-  if (!l || l._broken || !img.isConnected || img.getAttribute('src') !== l.previewUrl) return;
+  if (!l || l._broken || !img.isConnected || (img.dataset.kkorig || img.getAttribute('src')) !== l.previewUrl) return;
   l._broken = true;
   clearTimeout(_icBrokenRenderTimer[mode]);
   _icBrokenRenderTimer[mode] = setTimeout(() => renderIcLineupList(mode), 120);
@@ -6216,6 +6375,7 @@ window.deleteRollingMessage = async function(id, memberId) {
 };
 
 const UPDATES=[
+  {version:'v4.22.1',date:'2026.12.01',items:['📦 사진 업로드 오류(storage/quota-exceeded) 해결 — 2026년 2월부터 Firebase 무료(Spark) 요금제에서는 사진 저장소(Storage)를 쓸 수 없게 바뀌어서, 이상형월드컵 만들기·프로필 사진·게시글 사진·갤러리 업로드가 전부 실패하던 문제','이제 Storage가 막혀 있으면 사진을 알맞은 크기로 줄여서(WebP/JPG) 앱 DB(Firestore)에 대신 저장하고 화면에서 그대로 보여줌. 무료 요금제 그대로 사용 가능','갤러리는 예전 Storage 사진과 새로 DB에 올린 사진을 함께 보여주고, Storage를 쓸 수 없을 때 안내 문구 표시. 사진·이상형월드컵을 지우면 DB에 저장된 사진도 함께 정리']},
   {version:'v4.22.0',date:'2026.12.01',items:['💸 정산 문구를 사람 중심으로 변경 — 맨 위에 "인당 보낼 금액"만 간단히 보여주고, 아래 "📝 내역"에 "사탕 = 레드버튼(12,600) + 뇌산마을(15,050) + … = 37,150원"처럼 사람마다 어떤 항목이 얼마인지 설명','내역은 "항목별 자세히 / 묶어서 간단히 / 빼기" 중에 고를 수 있고, 예전처럼 "항목 금액 ÷ 인원" 줄도 넣을 수 있음 (고른 방식은 기기에 기억됨)','정산 항목에 "묶음" 칸 추가 — 음료·디저트를 "카페"로 묶는 식으로 간단히 보기에서 합쳐서 표시. 비워두면 "보겜 콜라·보겜 아이스티"처럼 앞 단어가 같은 항목끼리 자동으로 묶임','📋 텍스트로 정산 입력 — 영수증 메모·예전 정산 문구를 대충 붙여넣으면 항목·금액·사람을 알아서 정리 (88200 / 88,200원 / 8.5=8,500원 / 2만, "두개·2잔·x2" 수량, "전원·○○ 빼고", 괄호 속 이름, [카페] 같은 묶음 줄). 기존 항목 뒤에 추가하거나 통째로 바꾸기 선택','✏️ 저장된 정산 수정 — 정산 목록·보기 화면의 "수정"으로 계산기에 다시 불러와서 고친 뒤 저장 (운영진 또는 정산을 만든 사람)']},
   {version:'v4.21.0',date:'2026.12.01',items:['📥 벙 가져오기 (벙 관리 탭 → 가져오기) — 카톡·소모임의 벙 공지나 참석 명단을 복사해서 붙여넣으면 날짜·시간·장소·벙주·참석자를 알아서 찾아서 등록. 오타가 난 이름(예: 박서쥰 → 박서준)도 비슷한 회원으로 찾아주고, "불참" 아래 적힌 이름은 빼고, 처음 보는 닉네임은 누구인지 한 번 골라주면 별명으로 기억해서 다음부터 자동 인식','카톡 단톡방 "대화 내보내기" 파일(휴대폰·PC·아이폰·맥 형식)을 올리면 그 안의 벙 공지·명단을 날짜별로 찾아 한꺼번에 등록 (명단 이어쓰기는 가장 많이 채워진 마지막 명단 사용, 이미 있는 벙은 참석자만 합치기)','소모임처럼 복사가 안 되는 앱은 스크린샷으로 — 휴대폰 기본 글자 인식(아이폰 "텍스트 인식", 갤럭시 "텍스트 추출")으로 복사해 붙여넣거나, 앱에서 캡처 이미지를 골라 바로 글자 인식 (여러 장 가능, 다크 모드 캡처도 지원)','🙋 갈게요 — 예정된 벙에 회원이 직접 "갈게요"를 누르면 참석 예정자로 표시, 운영진은 "갈게요 N명 → 참석자로" 한 번에 반영','✅ 출석 코드 — 벙 당일 벙주·운영진이 4자리 코드를 열면 회원들이 자기 폰에서 코드를 입력해 스스로 출석 체크 (코드 화면에 출석한 사람이 실시간으로 뜸, 끝나면 코드 닫기)','🔒 회원 전용 보호 (회원 명단 탭 → 접근 보호) — 프로필이 연결된 회원만 앱을 쓸 수 있게 하는 보안 규칙 추가. 처음 온 사람은 명단에서 이름을 골라 연결 요청 → 운영진이 승인하면 화면이 자동으로 열림. 회원 목록은 운영진이 앱을 열 때 자동으로 맞춰지고, 한꺼번에 여러 명이 빠지는 실수는 막아둠 (Firebase 콘솔에 규칙을 붙여넣어야 켜짐)','🎁 나의 연말 결산 카드 — 올해 몇 번 왔는지, 출석 순위, 제일 많이 만난 사람, 최애 장소, 받은 상, "나의 KIKU 타입"을 카드 한 장으로. 이미지(1080×1920)로 저장·공유 가능 (프로필·명예의 전당에서)','🎲 노래방 도우미 (놀이터) — 오늘 참가자로 부를 순서 정하기, 룰렛으로 한 명 뽑기, 팀 나누기, "오늘 뭐 부르지?" 곡 뽑기(부를 사람까지 같이 뽑기)','🎤 애창곡(18번) — 내 프로필 수정에서 최대 10곡 등록, 프로필에 표시되고 노래방 도우미 곡 뽑기와 인트로 퀴즈에 사용','🎧 노래 인트로 퀴즈 (놀이터) — 유튜브 링크가 있는 추천곡·애창곡 앞부분을 1~10초만 듣고 맞히기. 혼자 풀기(4지선다, 짧게 들을수록 고득점, 퀴즈 명예의 전당)와 다같이 모드(정답 공개 + 맞힌 사람 점수) 지원, 재생이 막힌 영상은 자동으로 다른 곡으로 교체','📲 홈 화면에 앱으로 설치 (위쪽 "앱 설치") — 주소창 없이 앱처럼 열리고 인터넷이 잠깐 끊겨도 화면이 열림. 아이폰·안드로이드·카톡 브라우저별 설치 방법 안내','📅 캘린더 추가 — 예정 벙을 구글 캘린더에 바로 추가하거나 파일로 받아 아이폰·삼성 캘린더에 추가 (2시간 전 알림 포함), 다가오는 벙을 한 번에 받기도 가능','[버그 수정] 내 프로필을 저장해도 보고 있던 프로필 화면이 바로 바뀌지 않던 문제 수정']},
   {version:'v4.20.0',date:'2026.12.01',items:['🏆 KIKU 어워즈(연말 시상식) 추가 — 명예의 전당 맨 위에서 연도를 골라 "올해의 ~" 상을 확인. 1년 활동 기록으로 신인상·DJ·사진작가·올빼미·떡밥 제조기·주말 전사·퇴근 후 노래방상·번개맨·정모 지킴이·탐험가·컴백상·성장상·인싸상·케미상(짝꿍)·소통왕·칭호 수집가·업적 사냥꾼·꾸준상·불꽃상·벙주상·대상까지 자동으로 뽑음','"🎬 시상식 시작"을 누르면 전체 화면 시상식 모드 — 올해 결산(벙 횟수·연인원·새 식구·가장 뜨거웠던 달·올해의 성지·올해의 노래) 후 상마다 "두구두구" → 발표 → 꽃가루 순서로 하나씩 공개. 화면 터치·→·스페이스로 진행, ←로 이전, 전체 화면 버튼 지원 (빔프로젝터·TV 띄우기용)','"🎁 상 골고루 나누기"(기본 켜짐) — 한 사람이 상을 휩쓸지 않도록 대상 외에는 한 사람당 최대 2개까지, 넘치면 다음 순위에게 돌아감. 동점일 때는 참석 횟수 등으로 순위를 가려 공동 수상이 줄어들도록 함','🗳️ 회원 투표 인기상 — 분위기 메이커·보컬상·리액션 장인·무대 장인·천사상·인기상 (운영진이 부문 추가·수정, 투표 열기/닫기, 결과 공개 여부 설정). 결과는 시상식 모드에서 대상 직전에 발표','"📋 수상 결과"에서 전체 수상자를 한 번에 확인 (스포 방지로 이름을 눌러야 보임, "모두 공개" 가능)','통계 탭에 기간 선택 추가 — 최근 2개월 / 전체 기간 / 연도별 / 월별로 골라보고 ◀ ▶로 이전·다음 달(해) 넘기기. 기간별 최다 인원 벙·가장 많이 간 장소·인기 요일·벙주 왕 하이라이트, 연도를 고르면 월별 막대그래프(누르면 그 달로 이동), 아래 월별 리포트의 달을 눌러도 이동','명예의 전당에도 기간 선택 추가 — 지난 달·다른 달·연도별·역대 기록으로 벙주 왕·참석왕·참여율 TOP 3·연속 참석·벙주 랭킹·월별 MVP·이달의 칭호를 볼 수 있음 (기본은 이번 달, 이번 달에 아직 벙이 없으면 가장 최근 달). 월별 MVP를 누르면 그 달 기록으로 이동, 칭호 최다 수상자 표시','업적이 16개 → 53개로 대폭 추가 — 단계별 출석(10·30·50·100회)·연속 개근(3·5·10연속)·매달 출석(6·12개월)·정모/번개/주말/평일·벙주 단계·마당발/인싸/단짝/탐험가/단골집·새해 첫 벙/송년 벙/크리스마스·게시판/노래 추천·2·3주년, 새 히든 업적(벙 마라톤·하루 두 탕·개척자·단둘이 벙·완벽한 한 달·돌아온 탕아·노래방 출근러)','명예의 전당에 업적 랭킹(희귀한 업적부터 표시)과 📖 업적 도감 추가 — 업적마다 달성 인원과 희귀도(전설·영웅·희귀·일반), 눌러서 달성한 회원 보기. 프로필 업적은 분류별로 묶고 아직 못 딴 업적은 진행도(예: 23/30) 표시','12월·1월에는 대시보드에 KIKU 어워즈 바로가기 표시','통계·명예의 전당·업적·시상은 이미 진행된 벙만 계산 (미리 등록해둔 예정 벙의 참석자가 먼저 업적을 받던 문제 수정)']},
