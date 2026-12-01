@@ -1317,6 +1317,7 @@ window.openEditMyProfile = function(id) {
       <div class="form-group"><label>최애 아티스트</label><input type="text" id="mp-artist" value="${esc(m.favArtist||'')}" placeholder="예: 요네즈 켄시"></div>
       <div class="form-group"><label>최애곡</label><input type="text" id="mp-song" value="${esc(m.favSong||'')}" placeholder="예: Lemon"></div>
     </div>
+    <div class="form-group"><label>🎤 애창곡 (18번) — 한 줄에 한 곡, 최대 10곡</label><textarea id="mp-sig" rows="4" placeholder="Lemon - 요네즈 켄시&#10;Dry Flower - 유우리 https://youtu.be/...">${esc(signatureSongsText(m))}</textarea><div class="settle-hint">"노래 - 가수" 형식으로 적고, 유튜브 링크를 붙이면 인트로 퀴즈에도 나와요. 노래방 도우미의 "오늘 뭐 부르지?"에서 뽑혀요.</div></div>
     <div class="form-group"><label>생일 (선택)</label><input type="date" id="mp-birthday" value="${esc(m.birthday||'')}"></div>
     <div id="mp-status" style="font-size:12px;color:var(--text2);margin-bottom:8px"></div>
     <div class="flex" style="justify-content:flex-end;gap:8px"><button class="btn" onclick="closeModal()">취소</button><button class="btn btn-primary" onclick="saveMyProfile('${id}')">저장</button></div>`);
@@ -1333,7 +1334,8 @@ window.saveMyProfile = async function(id) {
   const birthday = document.getElementById('mp-birthday').value || null;
   const file = document.getElementById('mp-photo').files[0];
   const statusEl = document.getElementById('mp-status');
-  const updates = {name, bio, favArtist, favSong, birthday};
+  const signatureSongs = parseSignatureSongs(document.getElementById('mp-sig')?.value || '');
+  const updates = {name, bio, favArtist, favSong, birthday, signatureSongs};
   try {
     if (file) {
       statusEl.textContent = '사진 업로드 중...';
@@ -1344,6 +1346,8 @@ window.saveMyProfile = async function(id) {
     await updateDoc(doc(db, 'members', id), updates);
     closeModal();
     toast('프로필을 저장했어요');
+    // 보고 있던 내 프로필 화면도 바로 갱신 (예전에는 다른 화면에 갔다 와야 바뀌었음)
+    setTimeout(() => { if (currentTab === 'profile' && selectedMemberId === id) renderMemberProfile(id); }, 300);
   } catch(e) {
     statusEl.textContent = '저장 실패: ' + e.message;
   }
@@ -1908,6 +1912,7 @@ function renderImportList() {
       <div class="flex" style="gap:8px"><button class="btn" onclick="closeModal()">닫기</button><button class="btn btn-primary" id="imp-bulk-btn" onclick="saveImportBulk()"></button></div></div>`, 'lg');
   updateImportBulkBtn();
 }
+window.renderImportList = renderImportList;
 window.updateImportBulkBtn = function() {
   const b = document.getElementById('imp-bulk-btn');
   if (!b) return;
@@ -4561,6 +4566,7 @@ function renderMemberProfile(id) {
       ${m.memo?`<div style="font-size:12px;color:var(--text2);margin-top:6px">📝 ${esc(m.memo)}</div>`:''}
     </div></div>
     ${m.bio?`<div style="font-size:13px;line-height:1.7;background:var(--bg2);border-radius:var(--radius);padding:10px 12px;margin-bottom:12px">${esc(m.bio)}</div>`:''}
+    ${(m.signatureSongs||[]).length?`<div style="margin-bottom:12px"><div style="font-size:12px;color:var(--text2);margin-bottom:5px">🎤 애창곡 (18번)</div><div style="display:flex;gap:6px;flex-wrap:wrap">${m.signatureSongs.map(s=>`<a class="sig-chip" target="_blank" rel="noopener" href="${esc(s.youtubeUrl || 'https://www.youtube.com/results?search_query='+encodeURIComponent(s.song+' '+(s.artist||'')))}">${esc(s.song)}${s.artist?` <small>${esc(s.artist)}</small>`:''}</a>`).join('')}</div></div>`:''}
     ${(m.favSong||m.favArtist)?`<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--text2);margin-bottom:12px">
       ${m.favArtist?`<span><i class="ti ti-microphone-2" style="color:var(--purple)"></i> 최애 아티스트: <strong style="color:var(--text)">${esc(m.favArtist)}</strong></span>`:''}
       ${m.favSong?`<span><i class="ti ti-music" style="color:var(--info)"></i> 최애곡: <strong style="color:var(--text)">${esc(m.favSong)}</strong></span>`:''}
@@ -4712,6 +4718,8 @@ function renderPlayground() {
     <div class="flex" style="gap:8px;margin-bottom:14px;flex-wrap:wrap">
       <button class="btn btn-sm board-tab ${playgroundSubTab==='idealcup'?'active':''}" data-type="idealcup" onclick="switchPlaygroundTab('idealcup')"><i class="ti ti-trophy"></i> 이상형 월드컵</button>
       <button class="btn btn-sm board-tab ${playgroundSubTab==='tournament'?'active':''}" data-type="tournament" onclick="switchPlaygroundTab('tournament')"><i class="ti ti-music"></i> 노래 토너먼트</button>
+      <button class="btn btn-sm board-tab ${playgroundSubTab==='karaoke'?'active':''}" data-type="karaoke" onclick="switchPlaygroundTab('karaoke')"><i class="ti ti-dice-5"></i> 노래방 도우미</button>
+      <button class="btn btn-sm board-tab ${playgroundSubTab==='quiz'?'active':''}" data-type="quiz" onclick="switchPlaygroundTab('quiz')"><i class="ti ti-headphones"></i> 인트로 퀴즈</button>
     </div>
     <div id="playground-sub-content"></div>`;
   renderPlaygroundSubContent();
@@ -4723,9 +4731,16 @@ window.switchPlaygroundTab = function(tab) {
   renderPlaygroundSubContent();
 };
 
+function stopQuizPlayer() {
+  if (_quizPlayer) { try { _quizPlayer.destroy(); } catch (e) {} _quizPlayer = null; }
+  _quiz = null;
+}
 function renderPlaygroundSubContent() {
   const el = document.getElementById('playground-sub-content');
   if (!el) return;
+  stopQuizPlayer();
+  if (playgroundSubTab === 'karaoke') { renderKaraoke(); return; }
+  if (playgroundSubTab === 'quiz') { renderQuizHome(); return; }
   if (playgroundSubTab === 'idealcup') {
     loadIdealCups();
     return;
@@ -4893,6 +4908,409 @@ window.advanceTournamentRound = async function(id) {
     loadTournaments();
   } catch(e) { alert('라운드 진행 중 오류가 발생했습니다: ' + e.message); }
 };
+
+
+// ── 노래방 도우미 ─────────────────────────────────────────────────────
+// 오늘 참가자로 부를 순서 정하기 · 룰렛으로 한 명 뽑기 · 팀 나누기 · "오늘 뭐 부르지?" 곡 뽑기
+let _kh = null; // { people:[{id?, name}], order, teams, teamCount, pick, song }
+function khInitPeople() {
+  const today = todayStr();
+  const todays = bungs.filter(b => b.date === today);
+  const recent = todays.length ? todays : [...heldBungsSorted()].reverse().slice(0, 1);
+  const ids = [...new Set(recent.flatMap(b => [...(b.attendees||[]), ...(b.rsvp||[])]))];
+  return ids.map(id => members.find(m => m.id === id)).filter(Boolean).map(m => ({ id:m.id, name:m.name }));
+}
+function khState() {
+  if (!_kh) _kh = { people: khInitPeople(), order:null, teams:null, teamCount:2, pick:null, song:null, songPool:'mine', withSinger:true };
+  return _kh;
+}
+function renderKaraoke() {
+  const el = document.getElementById('playground-sub-content');
+  if (!el) return;
+  const k = khState();
+  const others = sortMembersByName(members.filter(m => !k.people.some(p => p.id === m.id)));
+  const sigCount = k.people.reduce((s, p) => s + (members.find(m => m.id === p.id)?.signatureSongs || []).length, 0);
+  el.innerHTML = `
+  <div class="hall-card"><h3>👥 오늘 참가자 <span style="font-size:12px;font-weight:400;color:var(--text2)">${k.people.length}명</span></h3>
+    <div class="tag-area">${k.people.map((p, i) => `<span class="attendee-tag${p.id ? '' : ' guest'}">${esc(p.name)}<span class="tag-x" onclick="khRemove(${i})" title="빼기">×</span></span>`).join('') || '<span class="tag-empty">참가자를 추가해주세요</span>'}</div>
+    <div class="flex" style="gap:6px;flex-wrap:wrap">
+      <select onchange="if(this.value)khAdd(this.value)" style="flex:1;min-width:140px;width:auto"><option value="">+ 회원 추가</option>${others.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select>
+      <input type="text" id="kh-guest" placeholder="게스트 이름" style="flex:1;min-width:110px;width:auto" onkeydown="if(event.key==='Enter')khAddGuest()">
+      <button class="btn btn-sm" onclick="khAddGuest()">추가</button>
+      <button class="btn btn-sm" onclick="khReset()" title="오늘(또는 최근) 벙 참석자로 다시 채우기">벙 명단 불러오기</button>
+    </div>
+  </div>
+  <div class="kh-grid">
+    <div class="hall-card" style="margin:0"><h3>🎯 부를 순서</h3>
+      <div id="kh-order" class="kh-order">${k.order ? k.order.map((n, i) => `<div><b>${i+1}</b>${esc(n)}</div>`).join('') : '<div class="kh-empty">버튼을 누르면 순서를 랜덤으로 정해요</div>'}</div>
+      <button class="btn btn-primary" style="width:100%;margin-top:10px" onclick="khShuffleOrder()" ${k.people.length < 2 ? 'disabled' : ''}>🔀 순서 정하기</button>
+    </div>
+    <div class="hall-card" style="margin:0"><h3>🎡 한 명 뽑기</h3>
+      <div class="kh-wheel-wrap"><canvas id="kh-wheel" width="300" height="300"></canvas><div class="kh-pointer">▼</div></div>
+      <div id="kh-pick" class="kh-pick">${k.pick ? `🎤 ${esc(k.pick)}` : ''}</div>
+      <button class="btn btn-primary" style="width:100%;margin-top:8px" id="kh-spin-btn" onclick="khSpin()" ${k.people.length < 2 ? 'disabled' : ''}>룰렛 돌리기</button>
+    </div>
+    <div class="hall-card" style="margin:0"><h3>🤝 팀 나누기</h3>
+      <div class="flex" style="gap:6px;margin-bottom:10px">${[2,3,4].map(n => `<button class="btn btn-sm board-tab ${k.teamCount===n?'active':''}" onclick="khSetTeams(${n})">${n}팀</button>`).join('')}</div>
+      <div class="kh-teams">${k.teams ? k.teams.map((t, i) => `<div><div class="kh-team-name">${['🔴','🔵','🟢','🟡'][i]} ${i+1}팀</div>${t.map(n => `<div>${esc(n)}</div>`).join('')}</div>`).join('') : '<div class="kh-empty">버튼을 누르면 인원을 고르게 나눠요</div>'}</div>
+      <button class="btn btn-primary" style="width:100%;margin-top:10px" onclick="khMakeTeams()" ${k.people.length < 2 ? 'disabled' : ''}>팀 나누기</button>
+    </div>
+    <div class="hall-card" style="margin:0"><h3>🎵 오늘 뭐 부르지?</h3>
+      <div class="flex" style="gap:6px;margin-bottom:8px;flex-wrap:wrap">
+        <button class="btn btn-sm board-tab ${k.songPool==='mine'?'active':''}" onclick="khSongPool('mine')">참가자 애창곡 (${sigCount})</button>
+        <button class="btn btn-sm board-tab ${k.songPool==='all'?'active':''}" onclick="khSongPool('all')">추천곡 전체 (${khAllSongs().length})</button>
+      </div>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2);margin-bottom:8px"><input type="checkbox" ${k.withSinger?'checked':''} onchange="_kh.withSinger=this.checked"> 부를 사람도 같이 뽑기</label>
+      <div id="kh-song" class="kh-song">${k.song ? khSongHtml(k.song) : '<div class="kh-empty">애창곡은 회원 프로필의 "내 프로필 수정"에서 등록할 수 있어요</div>'}</div>
+      <button class="btn btn-primary" style="width:100%;margin-top:10px" onclick="khPickSong()">🎲 곡 뽑기</button>
+    </div>
+  </div>`;
+  drawKaraokeWheel(0);
+}
+window.khAdd = function(id) { const m = members.find(x => x.id === id); if (m && !_kh.people.some(p => p.id === id)) _kh.people.push({ id, name:m.name }); renderKaraoke(); };
+window.khAddGuest = function() { const v = document.getElementById('kh-guest').value.trim(); if (!v) return; _kh.people.push({ name:v.slice(0, 20) }); renderKaraoke(); };
+window.khRemove = function(i) { _kh.people.splice(i, 1); renderKaraoke(); };
+window.khReset = function() { _kh.people = khInitPeople(); _kh.order = _kh.teams = null; _kh.pick = null; renderKaraoke(); if (!_kh.people.length) toast('오늘·최근 벙 참석자가 없어요. 직접 추가해주세요', 'info'); };
+window.khSetTeams = function(n) { _kh.teamCount = n; _kh.teams = null; renderKaraoke(); };
+window.khSongPool = function(v) { _kh.songPool = v; renderKaraoke(); };
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+window.khShuffleOrder = function() {
+  const names = _kh.people.map(p => p.name);
+  const box = document.getElementById('kh-order');
+  const final = shuffleArray(names);
+  const finish = () => { _kh.order = final; renderKaraoke(); toast(`첫 번째는 ${final[0]}! 🎤`); };
+  if (reduceMotion()) return finish();
+  let n = 0;
+  const t = setInterval(() => {
+    if (!box.isConnected) { clearInterval(t); return; }
+    box.innerHTML = shuffleArray(names).map((x, i) => `<div class="spinning"><b>${i+1}</b>${esc(x)}</div>`).join('');
+    if (++n > 14) { clearInterval(t); finish(); }
+  }, 80);
+};
+window.khMakeTeams = function() {
+  const names = shuffleArray(_kh.people.map(p => p.name));
+  const n = Math.min(_kh.teamCount, names.length);
+  const teams = Array.from({ length:n }, () => []);
+  names.forEach((x, i) => teams[i % n].push(x));
+  _kh.teams = teams;
+  renderKaraoke();
+};
+
+const KH_COLORS = ['#7C9CFF','#FF6B8B','#F5C451','#5EE6B0','#C084FC','#FF9F43','#4FD1C5','#F687B3'];
+function drawKaraokeWheel(rot) {
+  const c = document.getElementById('kh-wheel');
+  if (!c) return;
+  const x = c.getContext('2d'), names = _kh.people.map(p => p.name), n = names.length, R = 145, cx = 150, cy = 150;
+  x.clearRect(0, 0, 300, 300);
+  if (!n) { x.fillStyle = getComputedStyle(document.body).getPropertyValue('--bg2') || '#eee'; x.beginPath(); x.arc(cx, cy, R, 0, Math.PI*2); x.fill(); return; }
+  const seg = Math.PI * 2 / n;
+  names.forEach((name, i) => {
+    const a0 = rot + i * seg - Math.PI / 2;
+    x.beginPath(); x.moveTo(cx, cy); x.arc(cx, cy, R, a0, a0 + seg); x.closePath();
+    x.fillStyle = KH_COLORS[i % KH_COLORS.length]; x.fill();
+    x.strokeStyle = 'rgba(255,255,255,.7)'; x.lineWidth = 2; x.stroke();
+    x.save(); x.translate(cx, cy); x.rotate(a0 + seg / 2);
+    x.fillStyle = '#1a1440'; x.font = `600 ${n > 10 ? 11 : 14}px system-ui,sans-serif`; x.textAlign = 'right';
+    x.fillText(name.length > 7 ? name.slice(0, 6) + '…' : name, R - 12, 5);
+    x.restore();
+  });
+  x.beginPath(); x.arc(cx, cy, 22, 0, Math.PI*2); x.fillStyle = '#fff'; x.fill();
+  x.font = '20px system-ui'; x.textAlign = 'center'; x.fillText('🎤', cx, cy + 7);
+}
+window.khSpin = function() {
+  const n = _kh.people.length;
+  if (n < 2) return;
+  const btn = document.getElementById('kh-spin-btn');
+  btn.disabled = true;
+  const winner = Math.floor(Math.random() * n), seg = Math.PI * 2 / n;
+  // 포인터(위쪽)에 winner 칸 가운데가 오도록: rot + winner*seg + seg/2 = 2πk
+  const target = Math.PI * 2 * (5 + Math.floor(Math.random() * 3)) - (winner * seg + seg / 2) + (Math.random() - 0.5) * seg * 0.6;
+  const done = () => { _kh.pick = _kh.people[winner].name; const el = document.getElementById('kh-pick'); if (el) { el.innerHTML = `🎤 ${esc(_kh.pick)}`; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); } if (btn.isConnected) btn.disabled = false; };
+  if (reduceMotion()) { drawKaraokeWheel(target); return done(); }
+  const start = performance.now(), dur = 4200;
+  const tick = now => {
+    const t = Math.min(1, (now - start) / dur);
+    drawKaraokeWheel(target * (1 - Math.pow(1 - t, 4)));
+    if (t < 1 && document.getElementById('kh-wheel')) requestAnimationFrame(tick); else done();
+  };
+  requestAnimationFrame(tick);
+};
+
+function khAllSongs() {
+  const seen = new Set();
+  return getSongPool().filter(s => { const k = normName(s.songName) + '|' + normName(s.artistName); if (seen.has(k)) return false; seen.add(k); return true; });
+}
+function khSongHtml(s) {
+  const yt = s.youtubeUrl && getYoutubeId(s.youtubeUrl) ? s.youtubeUrl : `https://www.youtube.com/results?search_query=${encodeURIComponent(`${s.songName} ${s.artistName||''} 노래방`)}`;
+  return `${s.singer ? `<div class="kh-singer">🎤 ${esc(s.singer)}</div>` : ''}<div class="kh-song-title">${esc(s.songName)}</div><div style="font-size:12px;color:var(--text2)">${esc(s.artistName||'')}${s.from ? ` · ${esc(s.from)}` : ''}</div>
+    <a href="${esc(yt)}" target="_blank" rel="noopener" class="btn btn-sm" style="margin-top:8px;display:inline-flex"><i class="ti ti-brand-youtube"></i> 유튜브에서 듣기</a>`;
+}
+window.khPickSong = function() {
+  const k = _kh;
+  let pool = [];
+  if (k.songPool === 'mine') {
+    k.people.forEach(p => { const m = members.find(x => x.id === p.id); (m?.signatureSongs || []).forEach(s => pool.push({ songName:s.song, artistName:s.artist, youtubeUrl:s.youtubeUrl||'', from:`${m.name}의 애창곡`, owner:p.name })); });
+    if (!pool.length) { toast('참가자 중 애창곡을 등록한 사람이 없어서 추천곡 전체에서 뽑을게요', 'info'); pool = khAllSongs(); }
+  } else pool = khAllSongs();
+  if (!pool.length) { alert('뽑을 노래가 없어요. 노래 추천 게시판에 곡을 올리거나 애창곡을 등록해주세요.'); return; }
+  const s = { ...pool[Math.floor(Math.random() * pool.length)] };
+  if (k.withSinger && k.people.length) s.singer = s.owner && Math.random() < 0.5 ? s.owner : k.people[Math.floor(Math.random() * k.people.length)].name;
+  k.song = s;
+  const box = document.getElementById('kh-song');
+  if (!box || reduceMotion()) return renderKaraoke();
+  let n = 0;
+  const t = setInterval(() => {
+    if (!box.isConnected) { clearInterval(t); return; }
+    const r = pool[Math.floor(Math.random() * pool.length)];
+    box.innerHTML = `<div class="kh-song-title spinning">${esc(r.songName)}</div>`;
+    if (++n > 10) { clearInterval(t); renderKaraoke(); }
+  }, 70);
+};
+
+// ── 애창곡(18번) ──
+function parseSignatureSongs(text) {
+  return String(text || '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 10).map(l => {
+    const url = (l.match(/https?:\/\/\S+/) || [''])[0];
+    const rest = l.replace(url, '').trim();
+    // "노래 - 가수" (띄어쓴 - 우선, 없으면 붙여 쓴 - 나 /)
+    const m = rest.match(/^(.*?)\s+[-–—\/]\s+(.*)$/) || rest.match(/^(.*?)\s*[–—\/]\s*(.*)$/) || rest.match(/^(.*?)\s*-\s*([^-]+)$/);
+    const song = m ? m[1] : rest, artist = m ? m[2] : '';
+    return { song:song.trim().slice(0, 60), artist:artist.trim().slice(0, 40), youtubeUrl: getYoutubeId(url) ? url : '' };
+  }).filter(s => s.song);
+}
+function signatureSongsText(m) { return (m.signatureSongs || []).map(s => [s.song, s.artist].filter(Boolean).join(' - ') + (s.youtubeUrl ? ' ' + s.youtubeUrl : '')).join('\n'); }
+
+// ── 노래 인트로 퀴즈 ────────────────────────────────────────────────
+// 유튜브 링크가 있는 노래(플레이리스트·추천곡·애창곡)의 앞부분 몇 초만 듣고 맞히기
+let _quiz = null, _ytApi = null, _quizPlayer = null;
+const QUIZ_POINTS = { 1:3, 3:2, 5:1.5, 10:1 };
+function quizPool() {
+  const seen = new Set(), out = [];
+  const add = (song, artist, url) => { const vid = getYoutubeId(url || ''); if (!vid || !song || seen.has(vid)) return; seen.add(vid); out.push({ song:String(song).trim(), artist:String(artist||'').trim(), vid }); };
+  playlist.forEach(p => add(p.songName, p.artistName, p.youtubeUrl));
+  posts.filter(p => p.type === 'song').forEach(p => add(p.songName, p.artistName, p.youtubeUrl));
+  members.forEach(m => (m.signatureSongs || []).forEach(s => add(s.song, s.artist, s.youtubeUrl)));
+  return out;
+}
+function loadYouTubeApi() {
+  if (window.YT && window.YT.Player) return Promise.resolve(window.YT);
+  if (_ytApi) return _ytApi;
+  _ytApi = new Promise((res, rej) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => { if (prev) prev(); res(window.YT); };
+    const s = document.createElement('script');
+    s.src = 'https://www.youtube.com/iframe_api';
+    s.onerror = () => { _ytApi = null; rej(new Error('유튜브를 불러오지 못했어요')); };
+    document.head.appendChild(s);
+    setTimeout(() => { if (!(window.YT && window.YT.Player)) { _ytApi = null; rej(new Error('유튜브 응답이 없어요. 인터넷 연결을 확인해주세요')); } }, 15000);
+  });
+  return _ytApi;
+}
+
+async function renderQuizHome() {
+  const el = document.getElementById('playground-sub-content');
+  if (!el) return;
+  if (_quizPlayer) { try { _quizPlayer.destroy(); } catch (e) {} _quizPlayer = null; }
+  _quiz = null;
+  const pool = quizPool();
+  const cfg = (() => { try { return JSON.parse(localStorage.getItem('kiku-quiz-cfg') || '{}'); } catch (e) { return {}; } })();
+  const sel = (name, opts, cur) => opts.map(([v, l]) => `<button class="btn btn-sm board-tab ${String(cur)===String(v)?'active':''}" onclick="setQuizCfg('${name}','${v}')">${l}</button>`).join('');
+  const c = { mode:cfg.mode || 'solo', count:+cfg.count || 10, clip:+cfg.clip || 3, start:cfg.start || 'intro' };
+  el.innerHTML = `<div class="hall-card"><h3>🎧 노래 인트로 퀴즈</h3>
+    <div style="font-size:13px;color:var(--text2);line-height:1.7;margin-bottom:12px">노래 앞부분을 몇 초만 듣고 제목을 맞혀보세요! 문제는 플레이리스트·노래 추천 게시판·회원 애창곡 중 <b>유튜브 링크가 있는 노래 ${pool.length}곡</b>에서 나와요.</div>
+    ${pool.length < 4 ? `<div class="alert alert-warning"><i class="ti ti-alert-triangle"></i>유튜브 링크가 있는 노래가 4곡 이상 있어야 퀴즈를 할 수 있어요. 노래 추천 게시판에 유튜브 링크와 함께 곡을 올려주세요.</div>` : `
+    <div class="quiz-cfg"><span>방식</span><div class="flex" style="gap:6px;flex-wrap:wrap">${sel('mode', [['solo','🙋 혼자 풀기 (4지선다)'], ['party','🎉 다같이 (정답 외치기)']], c.mode)}</div></div>
+    <div class="quiz-cfg"><span>문제 수</span><div class="flex" style="gap:6px">${sel('count', [[5,'5'], [10,'10'], [15,'15']], c.count)}</div></div>
+    <div class="quiz-cfg"><span>듣는 시간</span><div class="flex" style="gap:6px;flex-wrap:wrap">${sel('clip', [[1,'1초 (3점)'], [3,'3초 (2점)'], [5,'5초 (1.5점)'], [10,'10초 (1점)']], c.clip)}</div></div>
+    <div class="quiz-cfg"><span>시작 위치</span><div class="flex" style="gap:6px">${sel('start', [['intro','처음부터'], ['hook','1분 지점 (후렴 근처)']], c.start)}</div></div>
+    <button class="btn btn-primary" style="width:100%;margin-top:8px" onclick="startQuiz()">▶ 퀴즈 시작</button>`}
+  </div>
+  <div class="hall-card"><h3>🏆 퀴즈 명예의 전당</h3><div id="quiz-board" style="font-size:13px;color:var(--text2)">불러오는 중...</div></div>`;
+  loadQuizBoard();
+}
+window.renderQuizHome = renderQuizHome;
+window.setQuizCfg = function(k, v) {
+  let cfg = {};
+  try { cfg = JSON.parse(localStorage.getItem('kiku-quiz-cfg') || '{}'); } catch (e) {}
+  cfg[k] = v;
+  try { localStorage.setItem('kiku-quiz-cfg', JSON.stringify(cfg)); } catch (e) {}
+  renderQuizHome();
+};
+async function loadQuizBoard() {
+  const el = document.getElementById('quiz-board');
+  if (!el) return;
+  let list = [];
+  try { list = (await getDocs(collection(db, 'quizScores'))).docs.map(d => d.data()).sort((a,b) => (b.best||0) - (a.best||0)).slice(0, 10); } catch (e) {}
+  if (!document.getElementById('quiz-board')) return;
+  el.innerHTML = list.length ? list.map((s, i) => `<div style="display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:0.5px solid var(--border);color:var(--text)">
+      <span style="width:24px;text-align:center">${['🥇','🥈','🥉'][i] || i+1}</span><span style="flex:1;font-weight:500">${esc(resolveAuthorName(s.uid, s.name))}</span>
+      <span style="font-size:12px;color:var(--text2)">${s.plays||1}판</span><b style="color:var(--warn)">${s.best}점</b></div>`).join('')
+    : '아직 기록이 없어요. 혼자 풀기로 첫 기록을 남겨보세요!';
+}
+
+window.startQuiz = async function() {
+  let cfg = {};
+  try { cfg = JSON.parse(localStorage.getItem('kiku-quiz-cfg') || '{}'); } catch (e) {}
+  const pool = shuffleArray(quizPool());
+  const count = Math.min(+cfg.count || 10, pool.length);
+  _quiz = { mode:cfg.mode || 'solo', clip:+cfg.clip || 3, startAt:cfg.start === 'hook' ? 60 : 0, rounds:pool.slice(0, count).map(song => ({ song })), spare:pool.slice(count), all:pool, idx:0, score:0, correct:0, answered:false, played:false, party:{} };
+  _quiz.rounds.forEach(r => r.choices = quizChoices(r.song, pool));
+  const el = document.getElementById('playground-sub-content');
+  el.innerHTML = `<div class="hall-card quiz-card">
+    <div class="quiz-player-wrap"><div id="quiz-player"></div><div class="quiz-cover" id="quiz-cover"><div class="quiz-eq"><i></i><i></i><i></i><i></i><i></i></div><div id="quiz-cover-text">유튜브 준비 중...</div></div></div>
+    <div id="quiz-stage"></div></div>`;
+  try {
+    const YT = await loadYouTubeApi();
+    await new Promise((res, rej) => {
+      _quizPlayer = new YT.Player('quiz-player', {
+        width:'100%', height:'100%',
+        playerVars:{ controls:0, disablekb:1, modestbranding:1, rel:0, playsinline:1, fs:0, iv_load_policy:3 },
+        events:{ onReady:() => res(), onStateChange:onQuizState, onError:onQuizError },
+      });
+      setTimeout(() => rej(new Error('유튜브 플레이어를 준비하지 못했어요')), 15000);
+    });
+  } catch (e) {
+    document.getElementById('quiz-stage').innerHTML = `<div class="alert alert-warning">${esc(e.message)}</div><button class="btn" onclick="renderQuizHome()">돌아가기</button>`;
+    return;
+  }
+  renderQuizRound();
+};
+function quizChoices(song, pool) {
+  const key = s => normName(s.song);
+  const others = shuffleArray(pool.filter(s => key(s) !== key(song)));
+  const picked = [];
+  others.forEach(s => { if (picked.length < 3 && !picked.some(p => key(p) === key(s))) picked.push(s); });
+  return shuffleArray([song, ...picked]);
+}
+function quizCover(on, text) {
+  const c = document.getElementById('quiz-cover');
+  if (!c) return;
+  c.classList.toggle('off', !on);
+  if (text != null) document.getElementById('quiz-cover-text').textContent = text;
+}
+function renderQuizRound() {
+  const q = _quiz, st = document.getElementById('quiz-stage');
+  if (!q || !st) return;
+  if (q.idx >= q.rounds.length) return finishQuiz();
+  const r = q.rounds[q.idx];
+  q.answered = false; q.played = false;
+  quizCover(true, `${q.clip}초 듣고 맞혀보세요`);
+  try { _quizPlayer.stopVideo(); } catch (e) {}
+  const head = `<div class="flex-between" style="margin:12px 0 10px"><b>${q.idx + 1} / ${q.rounds.length}번 문제</b>${q.mode === 'solo' ? `<span style="color:var(--warn);font-weight:600">${q.score}점</span>` : ''}</div>`;
+  const players = (_kh?.people || []);
+  st.innerHTML = head + `<button class="btn btn-primary quiz-play-btn" id="quiz-play" onclick="playQuizClip()">▶ ${q.clip}초 듣기</button>
+    <div id="quiz-hint" class="settle-hint" style="text-align:center"></div>
+    ${q.mode === 'solo'
+      ? `<div class="quiz-choices">${r.choices.map((c, i) => `<button class="quiz-choice" data-i="${i}" onclick="answerQuiz(${i})"><b>${esc(c.song)}</b><small>${esc(c.artist)}</small></button>`).join('')}</div>`
+      : `<div id="quiz-reveal"></div><button class="btn" style="width:100%;margin-top:10px" id="quiz-reveal-btn" onclick="revealQuiz()">🙈 정답 공개</button>
+         ${players.length ? `<div class="settle-hint" style="margin-top:10px">맞힌 사람을 눌러 점수 주기 (노래방 도우미 참가자)</div><div class="flex" style="gap:6px;flex-wrap:wrap;margin-top:6px">${players.map(p => `<button class="btn btn-sm party-btn" data-pname="${esc(p.name)}" onclick="partyPoint(${jsArg(p.name)})">${esc(p.name)} <b>${q.party[p.name]||0}</b></button>`).join('')}</div>` : ''}`}
+    <div class="flex" style="justify-content:space-between;margin-top:12px"><button class="btn btn-sm" onclick="if(confirm('퀴즈를 그만할까요?'))renderQuizHome()">그만하기</button><button class="btn btn-sm" id="quiz-next" onclick="nextQuizRound()" style="visibility:hidden">다음 문제 →</button></div>`;
+}
+let _quizClipTimer = null, _quizPlayWatch = null;
+window.playQuizClip = function() {
+  const q = _quiz;
+  if (!q || !_quizPlayer) return;
+  const r = q.rounds[q.idx];
+  clearTimeout(_quizClipTimer); clearTimeout(_quizPlayWatch);
+  q.clipStarted = false;
+  if (!q.answered) quizCover(true, '🎵 듣는 중...');
+  try {
+    if (!q.played || q.loadedVid !== r.song.vid) { _quizPlayer.loadVideoById({ videoId:r.song.vid, startSeconds:q.startAt }); q.loadedVid = r.song.vid; }
+    else { _quizPlayer.seekTo(q.startAt, true); _quizPlayer.playVideo(); }
+  } catch (e) {}
+  q.played = true;
+  const btn = document.getElementById('quiz-play');
+  if (btn) btn.textContent = `🔁 한 번 더 듣기 (${q.clip}초)`;
+  // 아이폰 등에서 자동 재생이 막히면 가려진 영상을 직접 한 번 눌러야 함
+  _quizPlayWatch = setTimeout(() => { if (!q.clipStarted) { const h = document.getElementById('quiz-hint'); if (h) h.textContent = '소리가 안 나오면 위 검은 화면을 한 번 눌러주세요'; } }, 2500);
+};
+function onQuizState(e) {
+  const q = _quiz;
+  if (!q || e.data !== 1 || q.clipStarted) return; // 1 = 재생 시작
+  q.clipStarted = true;
+  const h = document.getElementById('quiz-hint'); if (h) h.textContent = '';
+  if (q.answered) return; // 정답 공개 뒤에는 끝까지 듣기
+  clearTimeout(_quizClipTimer);
+  _quizClipTimer = setTimeout(() => { try { if (!_quiz?.answered) _quizPlayer.pauseVideo(); } catch (er) {} if (!_quiz?.answered) quizCover(true, '어떤 노래일까요?'); }, q.clip * 1000);
+}
+function onQuizError() {
+  const q = _quiz;
+  if (!q) return;
+  // 퍼가기가 막힌 영상 등 → 다른 곡으로 교체
+  const spare = q.spare.shift();
+  toast(spare ? '재생할 수 없는 영상이라 다른 곡으로 바꿨어요' : '재생할 수 없는 영상이라 건너뛸게요', 'info');
+  if (spare) { q.rounds[q.idx] = { song:spare, choices:quizChoices(spare, q.all) }; renderQuizRound(); }
+  else { q.rounds.splice(q.idx, 1); renderQuizRound(); }
+}
+window.answerQuiz = function(i) {
+  const q = _quiz;
+  if (!q || q.answered) return;
+  q.answered = true;
+  const r = q.rounds[q.idx], ok = r.choices[i].vid === r.song.vid;
+  if (ok) { q.correct++; q.score += QUIZ_POINTS[q.clip] || 1; }
+  document.querySelectorAll('.quiz-choice').forEach(b => {
+    const c = r.choices[+b.dataset.i];
+    b.disabled = true;
+    if (c.vid === r.song.vid) b.classList.add('right'); else if (+b.dataset.i === i) b.classList.add('wrong');
+  });
+  quizShowAnswer(ok ? '⭕ 정답!' : '❌ 아쉬워요');
+};
+window.revealQuiz = function() {
+  const q = _quiz;
+  if (!q || q.answered) return;
+  q.answered = true;
+  const r = q.rounds[q.idx];
+  const el = document.getElementById('quiz-reveal');
+  if (el) el.innerHTML = `<div class="quiz-answer"><b>${esc(r.song.song)}</b><small>${esc(r.song.artist)}</small></div>`;
+  document.getElementById('quiz-reveal-btn')?.remove();
+  quizShowAnswer('🎉 정답 공개');
+};
+window.partyPoint = function(name) {
+  _quiz.party[name] = (_quiz.party[name] || 0) + 1;
+  document.querySelectorAll('.party-btn').forEach(b => { b.querySelector('b').textContent = _quiz.party[b.dataset.pname] || 0; });
+};
+function quizShowAnswer(label) {
+  clearTimeout(_quizClipTimer);
+  quizCover(false);
+  try { _quizPlayer.playVideo(); } catch (e) {}
+  const n = document.getElementById('quiz-next');
+  if (n) { n.style.visibility = 'visible'; n.textContent = _quiz.idx + 1 >= _quiz.rounds.length ? '결과 보기 →' : '다음 문제 →'; }
+  const h = document.getElementById('quiz-hint'); if (h) h.textContent = label;
+}
+window.nextQuizRound = function() { if (!_quiz) return; _quiz.idx++; renderQuizRound(); };
+async function finishQuiz() {
+  const q = _quiz, st = document.getElementById('quiz-stage');
+  try { _quizPlayer.stopVideo(); } catch (e) {}
+  quizCover(true, '🎉 끝!');
+  if (q.mode === 'party') {
+    const ranking = Object.entries(q.party).sort((a,b) => b[1] - a[1]);
+    st.innerHTML = `<div style="text-align:center;margin:14px 0"><div style="font-size:40px">🎉</div><div style="font-size:18px;font-weight:700">${q.rounds.length}곡 끝!</div></div>
+      ${ranking.length ? ranking.map(([n, v], i) => `<div style="display:flex;gap:10px;padding:6px 0;border-bottom:0.5px solid var(--border)"><span>${['🥇','🥈','🥉'][i]||i+1}</span><b style="flex:1">${esc(n)}</b><span>${v}곡</span></div>`).join('') : ''}
+      <div class="flex" style="justify-content:center;gap:8px;margin-top:14px"><button class="btn" onclick="renderQuizHome()">처음으로</button><button class="btn btn-primary" onclick="startQuiz()">한 판 더</button></div>`;
+    return;
+  }
+  const me = getMyMember();
+  let best = null;
+  if (currentUser && me) {
+    try {
+      const ref0 = doc(db, 'quizScores', currentUser.uid);
+      const prev = await getDoc(ref0);
+      const p = prev.exists() ? prev.data() : {};
+      best = Math.max(p.best || 0, q.score);
+      await setDoc(ref0, { uid:currentUser.uid, name:me.name, best, plays:(p.plays||0) + 1, updatedAt:serverTimestamp() });
+      if (q.score > (p.best || 0)) toast('🏆 최고 기록 경신!');
+    } catch (e) {}
+  }
+  if (!document.getElementById('quiz-stage')) return;
+  st.innerHTML = `<div style="text-align:center;margin:14px 0">
+      <div style="font-size:44px">${q.correct === q.rounds.length ? '👑' : q.correct >= q.rounds.length / 2 ? '🎉' : '🎤'}</div>
+      <div style="font-size:22px;font-weight:800">${q.score}점</div>
+      <div style="font-size:13px;color:var(--text2)">${q.rounds.length}문제 중 ${q.correct}개 정답 · ${q.clip}초 듣기${best != null ? ` · 내 최고 ${best}점` : ''}</div>
+      ${!me ? '<div class="settle-hint">프로필을 연결하면 기록이 명예의 전당에 남아요</div>' : ''}
+    </div>
+    <div class="flex" style="justify-content:center;gap:8px"><button class="btn" onclick="renderQuizHome()">처음으로</button><button class="btn btn-primary" onclick="startQuiz()">한 판 더</button></div>`;
+}
 
 // ── 이상형 월드컵 ─────────────────────────────────────────────────
 let idealCups = [];
@@ -5867,6 +6285,7 @@ function renderUpdates() {
 // 휴대폰 뒤로가기로 이전 탭으로 돌아갈 수 있게 함.
 window.switchTab = function(tab, opts = {}) {
   if (!TABS.includes(tab)) tab = 'dashboard';
+  if (tab !== 'playground' && _quizPlayer) { try { _quizPlayer.stopVideo(); } catch (e) {} }
   const changed = tab !== currentTab;
   currentTab = tab;
   const navItems = document.querySelectorAll('.nav-item');
