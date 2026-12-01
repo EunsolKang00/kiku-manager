@@ -1574,75 +1574,207 @@ function getRecentMemberStats() {
   }).sort((a,b) => b.rate-a.rate || b.attended-a.attended);
 }
 
-function getAchievements(m) {
-  const attended = bungs.filter(b => (b.attendees||[]).includes(m.id));
-  const jeongmoAttended = bungs.filter(b => (b.attendees||[]).includes(m.id) && b.type==='정모');
-  const hostedBungs = bungs.filter(b => b.hostId===m.id);
-  const joinDate = new Date(m.joinDate);
-  const yearsDiff = (TODAY-joinDate)/(1000*60*60*24*365);
-  const totalBungsCount = bungs.length;
-  const rate = totalBungsCount > 0 ? attended.length/totalBungsCount*100 : 0;
-  const sortedBungs = [...bungs].sort((a,b) => new Date(a.date)-new Date(b.date));
-  let maxStreak=0, curStreak=0;
-  sortedBungs.forEach(b => {
-    if ((b.attendees||[]).includes(m.id)) { curStreak++; if (curStreak>maxStreak) maxStreak=curStreak; }
-    else curStreak=0;
+// ── 업적 ──────────────────────────────────────────────────────────
+// 아직 열리지 않은(미래) 벙은 업적·통계·시상에서 빼고 계산한다 (미리 등록된 참석 예정자가 업적을 먼저 받는 일 방지)
+function heldBungsSorted() {
+  const today = todayStr();
+  return bungs.filter(b => b.date && b.date <= today).sort((a,b) => a.date.localeCompare(b.date));
+}
+function normPlace(s) { return String(s || '').normalize('NFC').toLowerCase().replace(/\s+/g, ''); }
+function nextYm(ym) { const [y,m] = ym.split('-').map(Number); return m === 12 ? `${y+1}-01` : `${y}-${String(m+1).padStart(2,'0')}`; }
+function prevYm(ym) { const [y,m] = ym.split('-').map(Number); return m === 1 ? `${y-1}-12` : `${y}-${String(m-1).padStart(2,'0')}`; }
+function postDate(p) { return p.createdAt?.seconds ? new Date(p.createdAt.seconds * 1000) : null; }
+
+// 업적 계산에 공통으로 쓰는 값은 데이터가 바뀔 때만 한 번 계산해서 재사용 (화면 곳곳에서 회원마다 여러 번 호출됨)
+let _achvCtx = null;
+function achvContext() {
+  if (_achvCtx && _achvCtx.bungs === bungs && _achvCtx.members === members && _achvCtx.posts === posts) return _achvCtx;
+  const sorted = heldBungsSorted();
+  const yearFirst = {}, placeFirst = {}, monthBungs = {};
+  sorted.forEach(b => {
+    const y = b.date.slice(0,4);
+    if (!yearFirst[y]) yearFirst[y] = b.date;
+    const pk = normPlace(b.place);
+    if (pk && !placeFirst[pk]) placeFirst[pk] = b;
+    (monthBungs[b.date.slice(0,7)] ||= []).push(b);
   });
+  _achvCtx = { bungs, members, posts, sorted, yearFirst, placeFirst, monthBungs, cache: new Map() };
+  return _achvCtx;
+}
 
-  // ── 히든 업적 계산용 데이터 ──
-  const myPosts = posts.filter(p => p.authorUid === m.linkedUid);
-  const myPostDates = myPosts.map(p => p.createdAt ? new Date(p.createdAt.seconds*1000) : null).filter(Boolean);
-  const lateNightCount = myPostDates.filter(d => d.getHours() >= 0 && d.getHours() < 5).length;
-  const myBirthdayAttend = m.birthday ? attended.some(b => {
-    const bd = new Date(b.date), birth = new Date(m.birthday);
-    return bd.getMonth()===birth.getMonth() && bd.getDate()===birth.getDate();
-  }) : false;
-  const maxCommentCount = myPosts.length>0 ? Math.max(...myPosts.map(p=>p.commentCount||0)) : 0;
-  const photoFullPosts = myPosts.filter(p => (p.images||[]).length>=4).length;
-  const anonSuggestions = posts.filter(p => p.type==='suggestion' && p.anonymous && p.authorUid===m.linkedUid).length;
-  const earlyMemberCutoff = bungs.length>0 ? new Date(Math.min(...bungs.map(b=>new Date(b.date)))) : null;
-  let isFoundingMember = false;
-  if (earlyMemberCutoff) {
-    const cutoff = new Date(earlyMemberCutoff); cutoff.setMonth(cutoff.getMonth()+3);
-    isFoundingMember = joinDate <= cutoff;
+// 회원 한 명의 활동 요약 (업적·프로필에서 사용)
+function memberActivity(m) {
+  const ctx = achvContext();
+  if (ctx.cache.has(m.id)) return ctx.cache.get(m.id);
+  const att = [], hosted = [];
+  let maxStreak = 0, cur = 0;
+  ctx.sorted.forEach(b => {
+    if ((b.attendees||[]).includes(m.id)) { att.push(b); cur++; if (cur > maxStreak) maxStreak = cur; } else cur = 0;
+    if (b.hostId === m.id) hosted.push(b);
+  });
+  const co = {};
+  att.forEach(b => (b.attendees||[]).forEach(o => { if (o !== m.id) co[o] = (co[o]||0) + 1; }));
+  const coVals = Object.values(co);
+  const months = [...new Set(att.map(b => b.date.slice(0,7)))].sort();
+  let monthRun = 0, run = 0, prev = null;
+  months.forEach(ym => { run = (prev && nextYm(prev) === ym) ? run + 1 : 1; if (run > monthRun) monthRun = run; prev = ym; });
+  const perMonth = {};
+  att.forEach(b => { const k = b.date.slice(0,7); perMonth[k] = (perMonth[k]||0) + 1; });
+  const places = {};
+  att.forEach(b => { const k = normPlace(b.place); if (k) places[k] = (places[k]||0) + 1; });
+  const dates = att.map(b => b.date);
+  let maxGap = 0, sameDay2 = false, week3 = false;
+  for (let i = 1; i < dates.length; i++) {
+    const gap = daysBetween(parseDateStr(dates[i-1]), parseDateStr(dates[i]));
+    if (gap > maxGap) maxGap = gap;
+    if (gap === 0) sameDay2 = true;
+    if (i >= 2 && daysBetween(parseDateStr(dates[i-2]), parseDateStr(dates[i])) <= 6) week3 = true;
   }
-  const mySongPosts = posts.filter(p => p.type==='song' && p.authorUid===m.linkedUid && p.songName);
-  const songNameCounts = {};
-  mySongPosts.forEach(p => { const key=(p.songName||'').trim().toLowerCase(); if(key) songNameCounts[key]=(songNameCounts[key]||0)+1; });
-  const hasRepeatSong = Object.values(songNameCounts).some(c=>c>=2);
+  let weekend = 0;
+  att.forEach(b => { const d = parseDateStr(b.date).getDay(); if (d === 0 || d === 6) weekend++; });
+  const perfectMonth = Object.entries(ctx.monthBungs).some(([, list]) => list.length >= 3 && list.every(b => (b.attendees||[]).includes(m.id)));
+  const myPosts = m.linkedUid ? posts.filter(p => p.authorUid === m.linkedUid) : [];
+  const namedPosts = myPosts.filter(p => !p.anonymous);
+  const a = {
+    attended: att, hosted, maxStreak, friends: Object.keys(co).length, bestie: coVals.length ? Math.max(...coVals) : 0,
+    monthRun, maxPerMonth: Math.max(0, ...Object.values(perMonth)),
+    placeCount: Object.keys(places).length, maxSamePlace: Math.max(0, ...Object.values(places)),
+    jeongmo: att.filter(b => b.type !== '번개').length, bungae: att.filter(b => b.type === '번개').length,
+    weekend, weekday: att.length - weekend,
+    hostJeongmo: hosted.some(b => b.type === '정모'),
+    bigParty: att.some(b => (b.attendees||[]).length >= 10),
+    duo: att.some(b => (b.attendees||[]).length === 2),
+    newYear: att.some(b => ctx.yearFirst[b.date.slice(0,4)] === b.date),
+    yearEnd: att.some(b => b.date.slice(5) >= '12-20'),
+    christmas: att.some(b => b.date.slice(5) === '12-24' || b.date.slice(5) === '12-25'),
+    pioneer: att.filter(b => { const k = normPlace(b.place); return k && ctx.placeFirst[k] === b; }).length,
+    maxGap, sameDay2, week3, perfectMonth,
+    myPosts, namedPosts,
+    songPosts: namedPosts.filter(p => p.type === 'song' && p.songName).length,
+  };
+  ctx.cache.set(m.id, a);
+  return a;
+}
 
-  const hidden = [
-    {id:'h_dawn', icon:'🌙', label:'새벽의 전설', desc:'밤 12시~5시 사이 글/댓글 3회 이상 작성', unlocked: lateNightCount>=3, hidden:true},
-    {id:'h_birthday', icon:'🎂', label:'생일 출석', desc:'본인 생일에 벙 참석', unlocked: myBirthdayAttend, hidden:true},
-    {id:'h_revive', icon:'👻', label:'유령에서 부활', desc:'유령 판정 후 다시 돌아온 회원', unlocked: !!m.revivedFromGhost, hidden:true},
-    {id:'h_feed', icon:'🗣️', label:'떡밥 제조기', desc:'내 글에 댓글 10개 이상 달림', unlocked: maxCommentCount>=10, hidden:true},
-    {id:'h_photo', icon:'📸', label:'사진 부자', desc:'사진 4장 채운 글 3개 이상', unlocked: photoFullPosts>=3, hidden:true},
-    {id:'h_anon', icon:'🤐', label:'익명의 건의자', desc:'건의사항 익명으로 3회 이상 작성', unlocked: anonSuggestions>=3, hidden:true},
-    {id:'h_founder', icon:'🥇', label:'창립 멤버', desc:'소모임 초창기(첫 3개월 이내) 가입', unlocked: isFoundingMember, hidden:true},
-    {id:'h_repeat', icon:'🔁', label:'돌고 돌아', desc:'같은 곡을 2번 이상 추천', unlocked: hasRepeatSong, hidden:true},
-    {id:'h_allrounder', icon:'💌', label:'전방위 멤버', desc:'정모·번개 모두 참석 + 게시글 작성 + 벙주까지 모두 경험', unlocked: jeongmoAttended.length>=1 && attended.some(b=>b.type==='번개') && myPosts.length>=1 && hostedBungs.length>=1, hidden:true},
-  ];
+const ACHV_CATEGORIES = [
+  {id:'attend', label:'🎤 출석'}, {id:'type', label:'🎶 정모·번개'}, {id:'host', label:'👑 벙주'},
+  {id:'social', label:'🤝 친목'}, {id:'special', label:'📅 특별한 날'}, {id:'community', label:'✏️ 게시판'},
+  {id:'loyal', label:'🌟 함께한 시간'}, {id:'hidden', label:'❓ 히든'},
+];
 
-  return [
-    {id:'first', icon:'🎤', label:'첫 발걸음', desc:'첫 벙 참석', unlocked:attended.length>=1},
-    {id:'streak3', icon:'🔥', label:'3연속 개근', desc:'3번 연속 참석', unlocked:maxStreak>=3},
-    {id:'host', icon:'👑', label:'벙주 데뷔', desc:'첫 벙주 담당', unlocked:hostedBungs.length>=1},
-    {id:'attend10', icon:'🎯', label:'10회 참석', desc:'총 10회 참석', unlocked:attended.length>=10},
-    {id:'master', icon:'💎', label:'개근왕', desc:'참여율 80% 이상', unlocked:rate>=80},
-    {id:'anniv', icon:'🌟', label:'1주년 멤버', desc:'가입 1년 이상', unlocked:yearsDiff>=1},
-    {id:'jeongmo5', icon:'🏆', label:'정모 마스터', desc:'정모 5회 이상 참석', unlocked:jeongmoAttended.length>=5},
-    ...hidden,
-  ];
+// val: 지금 수치, goal: 목표 (있으면 프로필에 "23/30" 진행도 표시)
+const ACHV_DEFS = [
+  {id:'first', cat:'attend', icon:'🎤', label:'첫 발걸음', desc:'첫 벙 참석', val:a=>a.attended.length, goal:1},
+  {id:'attend10', cat:'attend', icon:'🎯', label:'10회 참석', desc:'벙 10회 참석', val:a=>a.attended.length, goal:10},
+  {id:'attend30', cat:'attend', icon:'🎟️', label:'프리패스', desc:'벙 30회 참석', val:a=>a.attended.length, goal:30},
+  {id:'attend50', cat:'attend', icon:'🏅', label:'KIKU의 기둥', desc:'벙 50회 참석', val:a=>a.attended.length, goal:50},
+  {id:'attend100', cat:'attend', icon:'💯', label:'살아있는 전설', desc:'벙 100회 참석', val:a=>a.attended.length, goal:100},
+  {id:'streak3', cat:'attend', icon:'🔥', label:'3연속 개근', desc:'벙 3번 연속 참석', val:a=>a.maxStreak, goal:3},
+  {id:'streak5', cat:'attend', icon:'☄️', label:'5연속 개근', desc:'벙 5번 연속 참석', val:a=>a.maxStreak, goal:5},
+  {id:'streak10', cat:'attend', icon:'🌋', label:'출석의 화신', desc:'벙 10번 연속 참석', val:a=>a.maxStreak, goal:10},
+  {id:'master', cat:'attend', icon:'💎', label:'개근왕', desc:'전체 벙 참여율 80% 이상', test:(a,ctx)=>ctx.sorted.length>0 && a.attended.length/ctx.sorted.length>=0.8},
+  {id:'month6', cat:'attend', icon:'📆', label:'출석 도장 6개월', desc:'6개월 연속 매달 1번 이상 참석', val:a=>a.monthRun, goal:6},
+  {id:'month12', cat:'attend', icon:'🗓️', label:'365일 KIKU', desc:'12개월 연속 매달 1번 이상 참석', val:a=>a.monthRun, goal:12},
+
+  {id:'jeongmo5', cat:'type', icon:'🏆', label:'정모 마스터', desc:'정모 5회 이상 참석', val:a=>a.jeongmo, goal:5},
+  {id:'jeongmo15', cat:'type', icon:'🏛️', label:'정모 지킴이', desc:'정모 15회 이상 참석', val:a=>a.jeongmo, goal:15},
+  {id:'bungae10', cat:'type', icon:'⚡', label:'번개맨', desc:'번개 10회 이상 참석', val:a=>a.bungae, goal:10},
+  {id:'bungae30', cat:'type', icon:'🌩️', label:'번개의 신', desc:'번개 30회 이상 참석', val:a=>a.bungae, goal:30},
+  {id:'weekend10', cat:'type', icon:'🌈', label:'주말 전사', desc:'주말(토·일) 벙 10회 참석', val:a=>a.weekend, goal:10},
+  {id:'weekday10', cat:'type', icon:'💼', label:'퇴근 후 노래방', desc:'평일 벙 10회 참석', val:a=>a.weekday, goal:10},
+
+  {id:'host', cat:'host', icon:'👑', label:'벙주 데뷔', desc:'첫 벙주 담당', val:a=>a.hosted.length, goal:1},
+  {id:'host5', cat:'host', icon:'🎙️', label:'프로 벙주', desc:'벙주 5회 담당', val:a=>a.hosted.length, goal:5},
+  {id:'host15', cat:'host', icon:'🎪', label:'벙 제조기', desc:'벙주 15회 담당', val:a=>a.hosted.length, goal:15},
+  {id:'hostJeongmo', cat:'host', icon:'🏟️', label:'정모 벙주', desc:'정모 벙주 담당', test:a=>a.hostJeongmo},
+
+  {id:'friends10', cat:'social', icon:'🤝', label:'마당발', desc:'서로 다른 회원 10명과 벙에서 만남', val:a=>a.friends, goal:10},
+  {id:'friends30', cat:'social', icon:'🌐', label:'인싸 오브 인싸', desc:'서로 다른 회원 30명과 벙에서 만남', val:a=>a.friends, goal:30},
+  {id:'bestie', cat:'social', icon:'👯', label:'단짝', desc:'같은 회원과 10번 이상 함께 참석', val:a=>a.bestie, goal:10},
+  {id:'bigparty', cat:'social', icon:'🎉', label:'대규모 벙', desc:'10명 이상 모인 벙 참석', test:a=>a.bigParty},
+  {id:'explorer', cat:'social', icon:'🗺️', label:'탐험가', desc:'서로 다른 장소 5곳에서 벙 참석', val:a=>a.placeCount, goal:5},
+  {id:'regular', cat:'social', icon:'🏠', label:'단골집', desc:'같은 장소에서 10번 참석', val:a=>a.maxSamePlace, goal:10},
+
+  {id:'newyear', cat:'special', icon:'🎍', label:'새해 첫 벙', desc:'그 해의 첫 벙 참석', test:a=>a.newYear},
+  {id:'yearend', cat:'special', icon:'🎆', label:'송년 벙', desc:'12월 20일 이후 연말 벙 참석', test:a=>a.yearEnd},
+  {id:'christmas', cat:'special', icon:'🎄', label:'메리 KIKU마스', desc:'크리스마스 이브·당일 벙 참석', test:a=>a.christmas},
+
+  {id:'post1', cat:'community', icon:'✏️', label:'첫 글', desc:'게시판에 실명으로 첫 글 작성', val:a=>a.namedPosts.length, goal:1},
+  {id:'post10', cat:'community', icon:'📝', label:'글쟁이', desc:'게시판에 실명으로 글 10개 작성', val:a=>a.namedPosts.length, goal:10},
+  {id:'song5', cat:'community', icon:'🎵', label:'DJ 데뷔', desc:'노래 추천 5곡', val:a=>a.songPosts, goal:5},
+  {id:'song20', cat:'community', icon:'🎧', label:'걸어다니는 플레이리스트', desc:'노래 추천 20곡', val:a=>a.songPosts, goal:20},
+
+  {id:'anniv', cat:'loyal', icon:'🌟', label:'1주년 멤버', desc:'가입 1년 이상', test:(a,ctx,m)=>joinYears(m)>=1},
+  {id:'anniv2', cat:'loyal', icon:'🌠', label:'2주년 멤버', desc:'가입 2년 이상', test:(a,ctx,m)=>joinYears(m)>=2},
+  {id:'anniv3', cat:'loyal', icon:'🏵️', label:'3주년 멤버', desc:'가입 3년 이상', test:(a,ctx,m)=>joinYears(m)>=3},
+
+  // 히든 업적 (달성 전까지 조건 비공개)
+  {id:'h_dawn', icon:'🌙', label:'새벽의 전설', desc:'밤 12시~5시 사이 글 3회 이상 작성', hidden:true,
+    test:a=>a.myPosts.map(postDate).filter(d=>d && d.getHours()<5).length>=3},
+  {id:'h_birthday', icon:'🎂', label:'생일 출석', desc:'본인 생일에 벙 참석', hidden:true,
+    test:(a,ctx,m)=>!!m.birthday && a.attended.some(b=>{ const bd=parseDateStr(b.date), birth=new Date(m.birthday); return bd.getMonth()===birth.getMonth() && bd.getDate()===birth.getDate(); })},
+  {id:'h_revive', icon:'👻', label:'유령에서 부활', desc:'유령 판정 후 다시 돌아온 회원', hidden:true, test:(a,ctx,m)=>!!m.revivedFromGhost},
+  {id:'h_feed', icon:'🗣️', label:'떡밥 제조기', desc:'내 글에 댓글 10개 이상 달림', hidden:true, test:a=>a.myPosts.some(p=>(p.commentCount||0)>=10)},
+  {id:'h_photo', icon:'📸', label:'사진 부자', desc:'사진 4장 채운 글 3개 이상', hidden:true, test:a=>a.myPosts.filter(p=>(p.images||[]).length>=4).length>=3},
+  {id:'h_anon', icon:'🤐', label:'익명의 건의자', desc:'건의사항 익명으로 3회 이상 작성', hidden:true, test:a=>a.myPosts.filter(p=>p.type==='suggestion'&&p.anonymous).length>=3},
+  {id:'h_founder', icon:'🥇', label:'창립 멤버', desc:'소모임 초창기(첫 3개월 이내) 가입', hidden:true,
+    test:(a,ctx,m)=>{ if (!ctx.sorted.length || !m.joinDate) return false; const c=parseDateStr(ctx.sorted[0].date); c.setMonth(c.getMonth()+3); return parseDateStr(m.joinDate)<=c; }},
+  {id:'h_repeat', icon:'🔁', label:'돌고 돌아', desc:'같은 곡을 2번 이상 추천', hidden:true,
+    test:a=>{ const c={}; return a.myPosts.filter(p=>p.type==='song'&&p.songName).some(p=>{ const k=p.songName.trim().toLowerCase(); c[k]=(c[k]||0)+1; return c[k]>=2; }); }},
+  {id:'h_allrounder', icon:'💌', label:'전방위 멤버', desc:'정모·번개 모두 참석 + 게시글 작성 + 벙주까지 모두 경험', hidden:true,
+    test:a=>a.jeongmo>=1 && a.bungae>=1 && a.myPosts.length>=1 && a.hosted.length>=1},
+  {id:'h_marathon', icon:'🏃', label:'벙 마라톤', desc:'일주일 안에 벙 3번 참석', hidden:true, test:a=>a.week3},
+  {id:'h_double', icon:'⏩', label:'하루 두 탕', desc:'같은 날 벙 2개 참석', hidden:true, test:a=>a.sameDay2},
+  {id:'h_pioneer', icon:'🚩', label:'개척자', desc:'처음 가보는 장소의 첫 벙에 3번 참석', hidden:true, test:a=>a.pioneer>=3},
+  {id:'h_duo', icon:'🫂', label:'단둘이 벙', desc:'딱 2명만 모인 벙 참석', hidden:true, test:a=>a.duo},
+  {id:'h_perfect', icon:'🌕', label:'완벽한 한 달', desc:'벙이 3번 이상 있던 달에 전부 참석', hidden:true, test:a=>a.perfectMonth},
+  {id:'h_comeback', icon:'🧭', label:'돌아온 탕아', desc:'90일 이상 공백 후 다시 벙 참석', hidden:true, test:a=>a.maxGap>=90},
+  {id:'h_commute', icon:'🏢', label:'노래방 출근러', desc:'한 달에 벙 6번 이상 참석', hidden:true, test:a=>a.maxPerMonth>=6},
+];
+
+function joinYears(m) { return m.joinDate ? (TODAY - parseDateStr(m.joinDate)) / (1000*60*60*24*365) : 0; }
+
+function getAchievements(m) {
+  const ctx = achvContext();
+  const a = memberActivity(m);
+  return ACHV_DEFS.map(d => {
+    const cur = d.val ? d.val(a, ctx, m) : null;
+    const unlocked = d.val ? cur >= d.goal : !!d.test(a, ctx, m);
+    return { id:d.id, cat:d.hidden ? 'hidden' : d.cat, icon:d.icon, label:d.label, desc:d.desc, hidden:!!d.hidden, unlocked,
+      progress: d.val && !unlocked ? [Math.min(cur, d.goal), d.goal] : null };
+  });
+}
+
+// 업적별 달성 인원 (도감의 희귀도 표시용)
+function getAchievementHolders() {
+  const holders = {};
+  ACHV_DEFS.forEach(d => { holders[d.id] = []; });
+  members.forEach(m => getAchievements(m).forEach(a => { if (a.unlocked) holders[a.id].push(m); }));
+  return holders;
+}
+function achvRarity(count, total) {
+  if (!count) return { label:'미발견', color:'var(--text3)' };
+  const r = total ? count / total : 0;
+  if (r <= 0.05 || count === 1) return { label:'전설', color:'#C2410C' };
+  if (r <= 0.15) return { label:'영웅', color:'var(--purple)' };
+  if (r <= 0.35) return { label:'희귀', color:'var(--info)' };
+  return { label:'일반', color:'var(--text2)' };
 }
 
 function getGroupAchievements() {
-  const totalAttend = bungs.reduce((s,b)=>s+(b.attendees||[]).length, 0);
-  const hasJeongmo = bungs.some(b=>b.type==='정모');
+  const held = heldBungsSorted();
+  const totalAttend = held.reduce((s,b)=>s+(b.attendees||[]).length, 0);
+  const firstDate = held[0]?.date;
   return [
-    {icon:'🎉', label:'첫 정모 개최', unlocked:hasJeongmo},
-    {icon:'🏟️', label:'총 10회 달성', unlocked:bungs.length>=10},
+    {icon:'🎉', label:'첫 정모 개최', unlocked:held.some(b=>b.type==='정모')},
+    {icon:'🏟️', label:'벙 10회 달성', unlocked:held.length>=10},
+    {icon:'🏰', label:'벙 50회 달성', unlocked:held.length>=50},
+    {icon:'🗼', label:'벙 100회 달성', unlocked:held.length>=100},
     {icon:'👥', label:'회원 20명 돌파', unlocked:members.length>=20},
+    {icon:'🎊', label:'회원 50명 돌파', unlocked:members.length>=50},
     {icon:'🎵', label:'참석 100명 돌파', unlocked:totalAttend>=100},
+    {icon:'🎶', label:'참석 500명 돌파', unlocked:totalAttend>=500},
+    {icon:'🎂', label:'KIKU 1주년', unlocked:!!firstDate && daysBetween(parseDateStr(firstDate), parseDateStr(todayStr()))>=365},
   ];
 }
 
@@ -1772,42 +1904,6 @@ async function checkAndFinalizeSeasonAwards() {
 // 현재 진행 중인 이번 달 시즌 업적 현황 (실시간, 미확정)
 function getCurrentSeasonAwards() {
   return calcSeasonAwardsForMonth(ymKey(TODAY));
-}
-
-function renderSeasonAwardsCard() {
-  const thisYm = ymKey(TODAY);
-  const current = getCurrentSeasonAwards();
-  const pastRecords = [...seasonAwards].sort((a,b)=>b.ym.localeCompare(a.ym));
-  const currentHTML = SEASON_AWARD_DEFS.map(def => {
-    const a = current[def.id];
-    return `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:0.5px solid var(--border)">
-      <span style="font-size:20px">${def.icon}</span>
-      <div style="flex:1">
-        <div style="font-size:13px;font-weight:500">${def.label}</div>
-        <div style="font-size:11px;color:var(--text2)">${def.desc}</div>
-      </div>
-      <div style="font-size:13px;font-weight:500;color:${a?'var(--warn)':'var(--text2)'}">${a?esc(a.name):'아직 없음'}</div>
-    </div>`;
-  }).join('');
-  const historyHTML = pastRecords.length === 0 ? '' : `
-    <div style="font-size:12px;font-weight:500;color:var(--text2);margin:14px 0 8px">📜 지난 기록</div>
-    <div style="display:flex;flex-direction:column;gap:10px">
-      ${pastRecords.map(rec => {
-        const items = SEASON_AWARD_DEFS.filter(def => rec.awards[def.id]).map(def => {
-          const a = rec.awards[def.id];
-          return `<span title="${def.label} · ${esc(a.name)}" style="font-size:13px;background:var(--bg2);border:0.5px solid var(--border);border-radius:20px;padding:3px 9px">${def.icon} ${esc(a.name)}</span>`;
-        }).join('');
-        return `<div>
-          <div style="font-size:11px;color:var(--text2);margin-bottom:4px">${esc(rec.ym)}</div>
-          <div style="display:flex;flex-wrap:wrap;gap:6px">${items}</div>
-        </div>`;
-      }).join('')}
-    </div>`;
-  return `<div class="hall-card"><h3>🏆 이달의 칭호 (시즌 업적)</h3>
-    <div style="font-size:11px;color:var(--text2);margin-bottom:10px">${thisYm} 진행 중 — 월말에 확정되어 영구 기록됩니다</div>
-    ${currentHTML}
-    ${historyHTML}
-  </div>`;
 }
 
 // ── 렌더링 ────────────────────────────────────────────────────────
@@ -2125,7 +2221,10 @@ function renderDashboardAchievements() {
   const group = getGroupAchievements();
   const memberAchievs = members.map(m=>({m, count:getAchievements(m).filter(a=>a.unlocked).length}))
     .sort((a,b)=>b.count-a.count).slice(0,3);
-  el.innerHTML = `<div style="background:var(--bg);border:0.5px solid var(--border);border-radius:var(--radius-lg);padding:1.25rem">
+  // 12월·1월에는 연말 시상식 안내
+  const awardsTeaser = (TODAY.getMonth() === 11 || TODAY.getMonth() === 0)
+    ? `<button class="awards-teaser" onclick="switchTab('hall')"><span style="font-size:22px">🏆</span><span style="flex:1;text-align:left"><b>${defaultAwardsYear()} KIKU 어워즈</b><br><span style="font-size:11px;opacity:.8">올해의 상 · 인기상 투표 · 시상식 모드</span></span><span>→</span></button>` : '';
+  el.innerHTML = `${awardsTeaser}<div style="background:var(--bg);border:0.5px solid var(--border);border-radius:var(--radius-lg);padding:1.25rem">
     <div style="font-size:13px;font-weight:500;margin-bottom:14px">🏅 소모임 업적</div>
     <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px">
       ${group.map(a=>`<div class="achievement-badge ${a.unlocked?'unlocked':''}"><span>${a.icon}</span><span>${a.label}</span></div>`).join('')}
@@ -2138,7 +2237,7 @@ function renderDashboardAchievements() {
         return `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:0.5px solid var(--border)">
           <span style="font-size:18px">${medals[i]}</span>
           <div style="flex:1"><div style="font-size:13px;font-weight:500">${esc(x.m.name)}</div>
-          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">${achvs.map(a=>`<span title="${a.label}" style="font-size:16px">${a.icon}</span>`).join('')}</div></div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">${achvs.slice(0,12).map(a=>`<span title="${a.label}" style="font-size:16px">${a.icon}</span>`).join('')}${achvs.length>12?`<span style="font-size:11px;color:var(--text2);align-self:center">+${achvs.length-12}</span>`:''}</div></div>
           <div style="font-size:12px;color:var(--text2)">${x.count}개</div>
         </div>`;
       }).join('')}
@@ -2358,36 +2457,169 @@ window.onGhostPeriodChange = function(v) {
   renderGhost();
 };
 
+// ── 기간 선택 (통계·명예의 전당 공통) ─────────────────────────────
+// 값: 'recent'(최근 2개월) | 'all'(전체 기간) | 'y:2026'(연도) | 'm:2026-11'(월)
+let statsPeriod = 'recent';
+let hallPeriod = null; // null이면 기본값 (이번 달, 이번 달에 아직 벙이 없으면 가장 최근에 벙이 있던 달)
+function defaultHallPeriod() {
+  const held = heldBungsSorted(), cur = ymKey(TODAY);
+  if (!held.length || held.some(b => b.date.startsWith(cur))) return 'm:' + cur;
+  return 'm:' + held[held.length-1].date.slice(0,7);
+}
+const DOW_LABELS = ['일','월','화','수','목','금','토'];
+
+function fmtYm(ym) { const [y, m] = ym.split('-'); return `${y}년 ${+m}월`; }
+function parsePeriod(v) {
+  if (v === 'all') return { kind:'all', from:'0000-00-00', to:'9999-12-31', label:'전체 기간', short:'역대' };
+  if (v === 'recent') return { kind:'recent', from:recentWindowStartStr(), to:todayStr(), label:'최근 2개월', short:'최근 2개월' };
+  if (v.startsWith('y:')) { const y = +v.slice(2); return { kind:'year', year:y, from:`${y}-01-01`, to:`${y}-12-31`, label:`${y}년`, short:`${y}년` }; }
+  const ym = v.slice(2), [y, mo] = ym.split('-').map(Number);
+  return { kind:'month', ym, year:y, month:mo, from:`${ym}-01`, to:`${ym}-31`, label:`${y}년 ${mo}월`, short:`${mo}월` };
+}
+// 벙이 있었던 달 목록 (최신순, 이번 달은 항상 포함)
+function activityMonths() {
+  const set = new Set(heldBungsSorted().map(b => b.date.slice(0,7)));
+  set.add(ymKey(TODAY));
+  return [...set].sort().reverse();
+}
+function bungsInPeriod(p) { return heldBungsSorted().filter(b => b.date >= p.from && b.date <= p.to); }
+// 연·월을 골랐을 때 그 기간이 끝난 뒤 가입한 회원은 순위에서 제외
+function membersInPeriod(p) { return (p.kind === 'year' || p.kind === 'month') ? members.filter(m => !m.joinDate || m.joinDate <= p.to) : members; }
+function periodMemberStats(p, pb) {
+  const total = pb.length;
+  return membersInPeriod(p).map(m => {
+    const attended = pb.filter(b => (b.attendees||[]).includes(m.id)).length;
+    const rate = total ? Math.round(attended / total * 100) : 0;
+    return { ...m, attended, rate, grade:getMemberGrade(rate) };
+  }).sort((a,b) => b.rate - a.rate || b.attended - a.attended);
+}
+
+function periodPickerHtml(target, value, withRecent) {
+  const months = activityMonths();
+  if (value.startsWith('m:') && !months.includes(value.slice(2))) { months.push(value.slice(2)); months.sort().reverse(); }
+  const years = [...new Set(months.map(m => m.slice(0,4)))];
+  const opt = (v, label) => `<option value="${v}"${v === value ? ' selected' : ''}>${label}</option>`;
+  const p = parsePeriod(value);
+  const canStep = p.kind === 'month' || p.kind === 'year';
+  return `<div class="period-picker">
+    <button class="btn btn-sm" title="이전 ${p.kind==='year'?'해':'달'}" aria-label="이전" ${canStep?'':'disabled'} onclick="stepPeriod('${target}',-1)"><i class="ti ti-chevron-left"></i></button>
+    <select aria-label="기간 선택" onchange="setPeriod('${target}',this.value)">
+      ${withRecent ? opt('recent','최근 2개월') : ''}${opt('all','전체 기간 (역대)')}
+      <optgroup label="연도별">${years.map(y => opt('y:'+y, `${y}년 전체`)).join('')}</optgroup>
+      <optgroup label="월별">${months.map(m => opt('m:'+m, fmtYm(m))).join('')}</optgroup>
+    </select>
+    <button class="btn btn-sm" title="다음 ${p.kind==='year'?'해':'달'}" aria-label="다음" ${canStep?'':'disabled'} onclick="stepPeriod('${target}',1)"><i class="ti ti-chevron-right"></i></button>
+  </div>`;
+}
+window.setPeriod = function(target, v) {
+  if (target === 'stats') { statsPeriod = v; renderStats(); }
+  else { hallPeriod = v; renderHall(); }
+};
+window.stepPeriod = function(target, dir) {
+  const cur = target === 'stats' ? statsPeriod : (hallPeriod || defaultHallPeriod());
+  const p = parsePeriod(cur);
+  const months = activityMonths();
+  const first = months[months.length-1], last = months[0];
+  let next = null;
+  if (p.kind === 'month') { const ym = dir > 0 ? nextYm(p.ym) : prevYm(p.ym); if (ym >= first && ym <= last) next = 'm:' + ym; }
+  else if (p.kind === 'year') { const y = String(p.year + dir); if (y >= first.slice(0,4) && y <= last.slice(0,4)) next = 'y:' + y; }
+  if (next) setPeriod(target, next);
+  else toast(dir > 0 ? '가장 최근 기간이에요' : '가장 오래된 기록이에요', 'info');
+};
+window.goStatsMonth = function(ym) {
+  statsPeriod = 'm:' + ym; renderStats();
+  document.getElementById('stats-content')?.scrollIntoView({ behavior:'smooth', block:'start' });
+};
+
+function avatarHtml(m, size) {
+  const fs = Math.round(size * 0.42);
+  return m?.photoURL
+    ? `<img src="${esc(m.photoURL)}" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;flex-shrink:0">`
+    : `<div style="width:${size}px;height:${size}px;border-radius:50%;flex-shrink:0;background:linear-gradient(135deg,var(--warn-bg),var(--info-bg));display:flex;align-items:center;justify-content:center;font-size:${fs}px;font-weight:500">${esc([...(m?.name||'?')][0])}</div>`;
+}
+
+// 기간 하이라이트: 최다 인원 벙 / 인기 장소 / 인기 요일 / 벙주 왕
+function periodHighlights(pb) {
+  const biggest = pb.length ? [...pb].sort((a,b) => (b.attendees||[]).length - (a.attendees||[]).length || b.date.localeCompare(a.date))[0] : null;
+  const placeCount = {}, placeName = {};
+  pb.forEach(b => { const k = normPlace(b.place); if (k) { placeCount[k] = (placeCount[k]||0) + 1; placeName[k] ||= b.place.trim(); } });
+  const pk = Object.keys(placeCount).sort((a,b) => placeCount[b] - placeCount[a])[0];
+  const dow = [0,0,0,0,0,0,0];
+  pb.forEach(b => dow[parseDateStr(b.date).getDay()]++);
+  const topDow = dow.indexOf(Math.max(...dow));
+  const hostCount = {};
+  pb.forEach(b => { if (b.hostId && members.some(m => m.id === b.hostId)) hostCount[b.hostId] = (hostCount[b.hostId]||0) + 1; });
+  const hk = Object.keys(hostCount).sort((a,b) => hostCount[b] - hostCount[a])[0];
+  return {
+    biggest,
+    topPlace: pk ? { name: placeName[pk], count: placeCount[pk] } : null,
+    topDow: pb.length ? { label: DOW_LABELS[topDow] + '요일', count: dow[topDow] } : null,
+    topHost: hk ? { m: members.find(m => m.id === hk), count: hostCount[hk] } : null,
+  };
+}
+
+function highlightTile(icon, label, value, sub) {
+  return `<div class="hl-tile"><div class="hl-label">${icon} ${label}</div><div class="hl-value">${value}</div>${sub?`<div class="hl-sub">${sub}</div>`:''}</div>`;
+}
+
 function renderStats() {
   const el = document.getElementById('stats-content');
   if (!el) return;
-  const twoMonthsAgo = parseDateStr(recentWindowStartStr());
-  const recentBungCount = getRecentBungs().length;
-  const stats = getRecentMemberStats();
-  if (members.length===0) { el.innerHTML='<div class="empty-state"><i class="ti ti-chart-bar"></i>벙과 회원 데이터가 있어야 통계를 볼 수 있어요.</div>'; return; }
-  if (recentBungCount===0) { el.innerHTML='<div class="empty-state"><i class="ti ti-chart-bar"></i>최근 2개월간 진행된 벙이 없어요.<br><span style="font-size:12px">전체 역대 기록은 명예의 전당에서 확인하세요.</span></div>'; return; }
-  const top3 = stats.filter(s=>s.attended>0).slice(0,3);
+  if (members.length === 0) { el.innerHTML = '<div class="empty-state"><i class="ti ti-chart-bar"></i>벙과 회원 데이터가 있어야 통계를 볼 수 있어요.</div>'; return; }
+  const p = parsePeriod(statsPeriod);
+  const pb = bungsInPeriod(p);
+  const head = `<div class="flex-between" style="margin-bottom:12px"><h3 style="margin:0">📊 ${p.label} 활동 통계</h3>${periodPickerHtml('stats', statsPeriod, true)}</div>`;
+  if (pb.length === 0) {
+    el.innerHTML = head + `<div class="empty-state"><i class="ti ti-chart-bar"></i>${p.label}에는 진행된 벙이 없어요.<br><span style="font-size:12px">위에서 다른 달이나 연도를 골라보세요.</span></div>`;
+    return;
+  }
+  const stats = periodMemberStats(p, pb);
+  const top3 = stats.filter(s => s.attended > 0).slice(0,3);
   const medals = ['🥇','🥈','🥉'];
-  const gradeCount = {우수:stats.filter(s=>s.rate>=60).length, 활동:stats.filter(s=>s.rate>=20&&s.rate<60).length, 일반:stats.filter(s=>s.rate<20).length};
-  el.innerHTML = `
-  <div class="alert alert-info" style="margin-bottom:1.25rem"><i class="ti ti-info-circle"></i>최근 2개월(${formatDate(twoMonthsAgo)} ~ ${formatDate(TODAY)}) 활동성 통계입니다. 유령 판정 대상은 <strong>유령 정리</strong> 탭, 전체 역대 기록은 <strong>명예의 전당</strong>을 확인하세요.</div>
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-bottom:1.5rem">
-    <div class="metric"><div class="metric-label">최근 2개월 벙</div><div class="metric-value">${recentBungCount}회</div></div>
+  const gradeCount = { 우수:stats.filter(s=>s.rate>=60).length, 활동:stats.filter(s=>s.rate>=20&&s.rate<60).length, 일반:stats.filter(s=>s.rate<20).length };
+  const jeongmo = pb.filter(b => b.type !== '번개').length;
+  const totalAttend = pb.reduce((s,b) => s + (b.attendees||[]).length, 0);
+  const active = stats.filter(s => s.attended > 0).length;
+  const newcomers = members.filter(m => m.joinDate && m.joinDate >= p.from && m.joinDate <= p.to).length;
+  const hl = periodHighlights(pb);
+  const rangeText = p.kind === 'all' ? '처음부터 지금까지' : `${formatDate(p.from)} ~ ${formatDate(p.to > todayStr() ? todayStr() : p.to)}`;
+  // 연도를 고르면 월별 막대 (누르면 그 달 통계로 이동)
+  let monthChart = '';
+  if (p.kind === 'year') {
+    const counts = Array.from({ length:12 }, (_, i) => pb.filter(b => +b.date.slice(5,7) === i+1).length);
+    const max = Math.max(...counts, 1);
+    monthChart = `<div style="margin-bottom:1.5rem"><h3>📅 ${p.year}년 월별 벙</h3>
+      <div class="month-chart">${counts.map((c,i) => `<button class="month-bar" onclick="goStatsMonth('${p.year}-${String(i+1).padStart(2,'0')}')" title="${i+1}월 ${c}회 — 눌러서 자세히">
+        <span class="month-bar-num">${c||''}</span><span class="month-bar-fill" style="height:${Math.round(c/max*70)}px"></span><span class="month-bar-label">${i+1}월</span></button>`).join('')}</div></div>`;
+  }
+  el.innerHTML = `${head}
+  <div class="alert alert-info" style="margin-bottom:1.25rem"><i class="ti ti-info-circle"></i><div>${rangeText} 활동성 통계예요. ${p.kind==='recent'?'유령 판정 대상은 <strong>유령 정리</strong> 탭에서 확인하세요.':'<strong>◀ ▶</strong> 버튼으로 이전·다음 기간을 넘겨볼 수 있어요.'}</div></div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-bottom:1rem">
+    <div class="metric"><div class="metric-label">벙</div><div class="metric-value">${pb.length}회</div><div class="metric-label" style="margin:2px 0 0">정모 ${jeongmo} · 번개 ${pb.length-jeongmo}</div></div>
+    <div class="metric"><div class="metric-label">평균 참석</div><div class="metric-value">${Math.round(totalAttend/pb.length*10)/10}명</div><div class="metric-label" style="margin:2px 0 0">연인원 ${totalAttend}명</div></div>
+    <div class="metric"><div class="metric-label">참여한 회원</div><div class="metric-value">${active}명</div><div class="metric-label" style="margin:2px 0 0">새 회원 ${newcomers}명</div></div>
     <div class="metric"><div class="metric-label">⭐ 우수</div><div class="metric-value" style="color:var(--success)">${gradeCount.우수}명</div></div>
     <div class="metric"><div class="metric-label">✅ 활동</div><div class="metric-value" style="color:var(--info)">${gradeCount.활동}명</div></div>
     <div class="metric"><div class="metric-label">👤 일반</div><div class="metric-value" style="color:var(--text2)">${gradeCount.일반}명</div></div>
   </div>
-  <div style="margin-bottom:1.5rem"><h3>🔥 최근 2개월 참여율 TOP 3</h3>
+  <div class="hl-grid" style="margin-bottom:1.5rem">
+    ${hl.biggest ? highlightTile('🎉','최다 인원 벙', `${(hl.biggest.attendees||[]).length}명`, `${formatDate(hl.biggest.date)} ${esc(hl.biggest.name||'')}`) : ''}
+    ${hl.topPlace ? highlightTile('📍','가장 많이 간 장소', esc(hl.topPlace.name), `${hl.topPlace.count}회`) : ''}
+    ${hl.topDow ? highlightTile('📆','벙이 가장 많은 요일', hl.topDow.label, `${hl.topDow.count}회`) : ''}
+    ${hl.topHost ? highlightTile('👑','벙주 왕', esc(hl.topHost.m.name), `${hl.topHost.count}회 벙주`) : ''}
+  </div>
+  ${monthChart}
+  <div style="margin-bottom:1.5rem"><h3>🔥 ${p.label} 참여율 TOP 3</h3>
     <div style="display:flex;flex-direction:column;gap:8px">
-      ${top3.length===0?'<div style="font-size:13px;color:var(--text2)">최근 2개월 참여 기록이 없습니다.</div>':top3.map((s,i)=>`<div style="display:flex;align-items:center;gap:12px;background:var(--bg2);border-radius:var(--radius-lg);padding:10px 16px">
+      ${top3.length===0?'<div style="font-size:13px;color:var(--text2)">참여 기록이 없습니다.</div>':top3.map((s,i)=>`<div style="display:flex;align-items:center;gap:12px;background:var(--bg2);border-radius:var(--radius-lg);padding:10px 16px">
         <span style="font-size:20px">${medals[i]}</span>
-        <div style="flex:1"><div style="font-weight:500">${esc(s.name)} <span style="font-size:11px;padding:2px 8px;border-radius:var(--radius);background:${s.grade.bg};color:${s.grade.color};font-weight:500">${s.grade.label}</span></div>
-        <div style="font-size:12px;color:var(--text2);margin-top:2px">${s.attended}회 / 최근 ${recentBungCount}회</div></div>
+        <div style="flex:1;min-width:0"><div style="font-weight:500">${esc(s.name)} <span style="font-size:11px;padding:2px 8px;border-radius:var(--radius);background:${s.grade.bg};color:${s.grade.color};font-weight:500">${s.grade.label}</span></div>
+        <div style="font-size:12px;color:var(--text2);margin-top:2px">${s.attended}회 / ${pb.length}회</div></div>
         <div style="font-size:20px;font-weight:500;color:${s.grade.color}">${s.rate}%</div>
       </div>`).join('')}
     </div>
   </div>
-  <div><h3>전체 회원 최근 2개월 참여율</h3>
+  <div><h3>전체 회원 참여율 (${p.label})</h3>
     <div style="border:0.5px solid var(--border);border-radius:var(--radius-lg);overflow-x:auto">
       <table style="min-width:480px"><thead><tr><th>순위</th><th>이름</th><th>등급</th><th>참석</th><th>참여율</th><th>그래프</th></tr></thead><tbody>
       ${stats.map((s,i)=>`<tr><td style="color:var(--text2)">${i+1}</td><td><strong>${esc(s.name)}</strong></td>
@@ -2397,8 +2629,755 @@ function renderStats() {
       </tr>`).join('')}
       </tbody></table>
     </div>
-    <div style="font-size:12px;color:var(--text2);margin-top:8px">등급 기준: ⭐ 우수 60% 이상 | ✅ 활동 20~59% | 👤 일반 20% 미만 (최근 2개월 기준)</div>
+    <div style="font-size:12px;color:var(--text2);margin-top:8px">등급 기준: ⭐ 우수 60% 이상 | ✅ 활동 20~59% | 👤 일반 20% 미만 (선택한 기간의 벙 기준${p.kind==='year'||p.kind==='month'?', 기간이 끝난 뒤 가입한 회원은 제외':''})</div>
   </div>`;
+}
+
+// ── 명예의 전당 ───────────────────────────────────────────────────
+function kingCardHtml(title, m, sub, emoji) {
+  return `<div class="hall-card" style="margin-bottom:0"><h3>${title}</h3>
+    ${m ? `<div style="display:flex;align-items:center;gap:14px;padding:6px 0">
+      ${avatarHtml(m, 52)}
+      <div style="min-width:0"><div style="font-size:18px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.name)}</div><div style="font-size:13px;color:var(--text2);margin-top:3px">${sub}</div></div>
+      <div style="margin-left:auto;font-size:34px">${emoji}</div></div>`
+      : '<div style="font-size:13px;color:var(--text2);padding:8px 0">기록 없음</div>'}
+  </div>`;
+}
+
+function renderHall() {
+  const el = document.getElementById('hall-content');
+  if (!el) return;
+  const pv = hallPeriod || defaultHallPeriod();
+  const p = parsePeriod(pv);
+  const pb = bungsInPeriod(p);
+  const stats = periodMemberStats(p, pb);
+  const medals = ['🥇','🥈','🥉'];
+  const short = p.kind === 'month' ? `${p.month}월` : p.kind === 'year' ? `${p.year}년` : '역대';
+  // 앞뒤 7일 이내 가입 기념일 (연말·연초에 걸쳐도 잡히도록 작년/올해/내년 기념일 중 가장 가까운 날 기준)
+  const today0 = parseDateStr(todayStr());
+  const anniversaries = members.map(m=>{
+    if (!m.joinDate) return null;
+    const join = parseDateStr(m.joinDate);
+    const near = [-1,0,1].map(dy => new Date(today0.getFullYear()+dy, join.getMonth(), join.getDate()))
+      .sort((a,b) => Math.abs(a-today0) - Math.abs(b-today0))[0];
+    const years = near.getFullYear() - join.getFullYear();
+    if (years < 1 || Math.abs(Math.round((near-today0)/86400000)) > 7) return null;
+    return {...m, years};
+  }).filter(Boolean);
+  const hostRanking = members.map(m => {
+    const hosted = pb.filter(b => b.hostId === m.id);
+    return { ...m, hosted:hosted.length, jeongmoHosted:hosted.filter(b => b.type === '정모').length };
+  }).filter(m => m.hosted > 0).sort((a,b) => b.hosted - a.hosted).slice(0,5);
+  const attendKing = [...stats].sort((a,b) => b.attended - a.attended)[0];
+  const top3 = stats.filter(s => s.attended > 0).slice(0,3);
+  const streakRanking = membersInPeriod(p).map(m => {
+    let max = 0, cur = 0;
+    pb.forEach(b => { if ((b.attendees||[]).includes(m.id)) { cur++; if (cur > max) max = cur; } else cur = 0; });
+    return { ...m, maxStreak:max };
+  }).filter(m => m.maxStreak > 1).sort((a,b) => b.maxStreak - a.maxStreak).slice(0,5);
+  // 월별 MVP (연도 → 그 해 12달, 전체 → 모든 달)
+  const monthMVPs = [];
+  if (p.kind !== 'month') {
+    const yms = [...new Set(pb.map(b => b.date.slice(0,7)))].sort().reverse();
+    yms.forEach(ym => {
+      const mb = pb.filter(b => b.date.startsWith(ym));
+      const ac = {};
+      mb.forEach(b => (b.attendees||[]).forEach(id => { ac[id] = (ac[id]||0) + 1; }));
+      const topId = Object.keys(ac).filter(id => members.some(m => m.id === id)).sort((a,b) => ac[b] - ac[a])[0];
+      const mvp = topId ? members.find(x => x.id === topId) : null;
+      if (mvp) monthMVPs.push({ ym, mvp, count:ac[topId], total:mb.length });
+    });
+  }
+  el.innerHTML = `
+  ${renderYearAwardsBanner()}
+  ${anniversaries.length>0?`<div class="hall-card"><h3>🎂 이번 주 가입 기념일</h3>
+    ${anniversaries.map(m=>`<div style="display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:0.5px solid var(--border)">
+      <span style="font-size:24px">🎉</span><div><strong>${esc(m.name)}</strong><span class="anniversary-badge">${m.years}주년</span>
+      <div style="font-size:12px;color:var(--text2)">가입일: ${formatDate(m.joinDate)}</div></div></div>`).join('')}
+  </div>`:''}
+  <div class="flex-between" style="margin:1.25rem 0 12px"><h3 style="margin:0">📜 ${p.kind==='all'?'역대 기록':p.label+' 기록'}</h3>${periodPickerHtml('hall', pv, false)}</div>
+  ${pb.length === 0 ? `<div class="hall-card"><div class="empty-state" style="padding:1.5rem"><i class="ti ti-trophy"></i>${p.label}에는 진행된 벙이 없어요.<br><span style="font-size:12px">◀ ▶ 버튼이나 목록에서 다른 기간을 골라보세요.</span></div></div>` : `
+  <div class="hall-2col">
+    ${kingCardHtml(`👑 ${short} 벙주 왕`, hostRanking[0], hostRanking[0]?`${hostRanking[0].hosted}회 벙주`:'', '👑')}
+    ${kingCardHtml(`🎯 ${short} 참석왕`, attendKing?.attended ? attendKing : null, attendKing?`${attendKing.attended}회 참석 / ${pb.length}회`:'', '🎤')}
+  </div>
+  <div class="hall-card"><h3>🏆 ${p.kind==='all'?'역대':p.label} 참여율 TOP 3</h3>
+    ${top3.length===0?'<div style="font-size:13px;color:var(--text2)">참여 기록이 없습니다.</div>':
+    `<div style="display:flex;flex-direction:column;gap:10px">${top3.map((s,i)=>`
+      <div style="display:flex;align-items:center;gap:14px;background:var(--bg3);border-radius:var(--radius-lg);padding:12px 14px">
+        <div style="font-size:28px">${medals[i]}</div>
+        <div style="flex:1;min-width:0"><div style="font-weight:500">${esc(s.name)} <span style="font-size:11px;padding:2px 8px;border-radius:var(--radius);background:${s.grade.bg};color:${s.grade.color};font-weight:500">${s.grade.label}</span></div>
+        <div style="font-size:12px;color:var(--text2);margin-top:2px">${s.attended}회 / ${pb.length}회</div>
+        <div style="background:var(--bg);border-radius:4px;height:5px;overflow:hidden;margin-top:6px"><div class="bar-fill" style="width:${s.rate}%;background:${s.grade.color};height:100%;border-radius:4px;animation-delay:${i*80}ms"></div></div></div>
+        <div style="font-size:22px;font-weight:500;color:${s.grade.color}">${s.rate}%</div>
+      </div>`).join('')}</div>`}
+  </div>
+  ${streakRanking.length>0?`<div class="hall-card"><h3>🔥 연속 참석 스트릭 랭킹 (${short})</h3>
+    <div style="border:0.5px solid var(--border);border-radius:var(--radius-lg);overflow-x:auto">
+      <table style="min-width:380px"><thead><tr><th>순위</th><th>이름</th><th>최장 연속</th><th>그래프</th></tr></thead><tbody>
+      ${streakRanking.map((m,i)=>`<tr><td style="color:var(--text2)">${i+1}</td><td><strong>${esc(m.name)}</strong></td>
+        <td style="color:var(--warn);font-weight:500">${m.maxStreak}회</td>
+        <td style="min-width:80px"><div style="background:var(--bg3);border-radius:4px;height:7px;overflow:hidden"><div class="bar-fill" style="width:${Math.round(m.maxStreak/streakRanking[0].maxStreak*100)}%;background:var(--warn);height:100%;border-radius:4px;animation-delay:${i*60}ms"></div></div></td>
+      </tr>`).join('')}
+      </tbody></table></div></div>`:''}
+  ${hostRanking.length>0?`<div class="hall-card"><h3>🎙️ 벙주 랭킹 (${short})</h3>
+    <div style="border:0.5px solid var(--border);border-radius:var(--radius-lg);overflow-x:auto">
+      <table style="min-width:340px"><thead><tr><th>순위</th><th>이름</th><th>전체</th><th>정모</th></tr></thead><tbody>
+      ${hostRanking.map((m,i)=>`<tr><td>${i===0?'👑':i===1?'🥈':i===2?'🥉':i+1}</td><td><strong>${esc(m.name)}</strong></td>
+        <td style="font-weight:500">${m.hosted}회</td><td style="color:var(--info)">${m.jeongmoHosted}회</td></tr>`).join('')}
+      </tbody></table></div></div>`:''}
+  ${monthMVPs.length>0?`<div class="hall-card"><h3>📅 월별 MVP${p.kind==='year'?` (${p.year}년)`:''}</h3>
+    <div style="display:flex;flex-direction:column;gap:2px;${monthMVPs.length>12?'max-height:420px;overflow-y:auto':''}">${monthMVPs.map(x=>`
+      <button class="mvp-row" onclick="setPeriod('hall','m:${x.ym}')" title="${fmtYm(x.ym)} 기록 보기">
+        <span style="font-size:12px;color:var(--text2);min-width:84px;text-align:left">${fmtYm(x.ym)}</span>
+        <span style="flex:1;text-align:left;font-weight:500">${esc(x.mvp.name)}</span>
+        <span style="font-size:12px;color:var(--text2)">${x.count}/${x.total}회 <i class="ti ti-chevron-right" style="font-size:12px;vertical-align:-1px"></i></span>
+      </button>`).join('')}</div></div>`:''}
+  `}
+  ${renderSeasonAwardsCard(p)}
+  ${renderAchievementHall()}`;
+}
+
+// ── 이달의 칭호 (선택한 기간 기준) ──
+function renderSeasonAwardsCard(p) {
+  const thisYm = ymKey(TODAY);
+  const records = seasonAwards.filter(s => s && typeof s.ym === 'string' && s.awards).sort((a,b) => b.ym.localeCompare(a.ym));
+  const rowHtml = (def, a) => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:0.5px solid var(--border)">
+      <span style="font-size:20px">${def.icon}</span>
+      <div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:500">${def.label}</div><div style="font-size:11px;color:var(--text2)">${def.desc}</div></div>
+      <div style="font-size:13px;font-weight:500;color:${a?'var(--warn)':'var(--text2)'}">${a?esc(a.name):'아직 없음'}</div>
+    </div>`;
+  if (p.kind === 'month') {
+    if (p.ym > thisYm) return '';
+    const rec = records.find(r => r.ym === p.ym);
+    const awards = rec ? rec.awards : calcSeasonAwardsForMonth(p.ym);
+    const note = p.ym === thisYm ? `${p.ym} 진행 중 — 월말에 확정되어 영구 기록됩니다`
+      : rec ? `${fmtYm(p.ym)} 확정 기록` : `${fmtYm(p.ym)}은 확정 기록이 없어서 지금 데이터로 계산한 결과예요`;
+    return `<div class="hall-card"><h3>🏆 ${p.month}월의 칭호 (시즌 업적)</h3>
+      <div style="font-size:11px;color:var(--text2);margin-bottom:10px">${note}</div>
+      ${SEASON_AWARD_DEFS.map(def => rowHtml(def, awards[def.id])).join('')}</div>`;
+  }
+  const inRange = records.filter(r => p.kind === 'all' || r.ym.startsWith(p.year + '-') || (p.kind === 'recent'));
+  const live = (p.kind === 'all' || p.year === TODAY.getFullYear()) && !inRange.some(r => r.ym === thisYm)
+    ? [{ ym:thisYm, awards:getCurrentSeasonAwards(), live:true }] : [];
+  const list = [...live, ...inRange];
+  if (!list.some(r => Object.keys(r.awards).length)) return '';
+  // 칭호 최다 수상자
+  const tally = {};
+  list.filter(r => !r.live).forEach(r => Object.values(r.awards).forEach(a => { if (a?.name && a.name !== '익명') { const k = a.uid || a.name; (tally[k] ||= { name:a.name, count:0 }).count++; } }));
+  const topCollectors = Object.values(tally).sort((a,b) => b.count - a.count).slice(0,3);
+  return `<div class="hall-card"><h3>🏆 이달의 칭호 기록 (${p.kind==='all'?'전체':p.year+'년'})</h3>
+    ${topCollectors.length?`<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">${topCollectors.map((t,i)=>`<span class="achievement-badge unlocked">${['🥇','🥈','🥉'][i]} ${esc(t.name)} · 칭호 ${t.count}개</span>`).join('')}</div>`:''}
+    <div style="display:flex;flex-direction:column;gap:10px">
+      ${list.map(rec => {
+        const items = SEASON_AWARD_DEFS.filter(def => rec.awards[def.id]).map(def => {
+          const a = rec.awards[def.id];
+          return `<span title="${def.label} · ${esc(a.name)}" style="font-size:13px;background:var(--bg);border:0.5px solid var(--border);border-radius:20px;padding:3px 9px">${def.icon} ${esc(a.name)}</span>`;
+        }).join('');
+        if (!items) return '';
+        return `<div>
+          <div style="font-size:11px;color:var(--text2);margin-bottom:4px">${fmtYm(rec.ym)}${rec.live?' · 진행 중':''}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">${items}</div>
+        </div>`;
+      }).join('')}
+    </div></div>`;
+}
+
+// ── 업적 랭킹 + 업적 도감 ──
+function renderAchievementHall() {
+  if (members.length === 0) return `<div class="hall-card"><h3>🏅 업적</h3><div style="font-size:13px;color:var(--text2)">회원 데이터가 없습니다.</div></div>`;
+  const holders = getAchievementHolders();
+  const total = members.length;
+  const rarityOrder = id => holders[id].length;
+  const ranking = members.map(m => ({ m, list:getAchievements(m).filter(a => a.unlocked).sort((a,b) => rarityOrder(a.id) - rarityOrder(b.id)) }))
+    .filter(x => x.list.length).sort((a,b) => b.list.length - a.list.length);
+  const rankRow = (x, i) => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:0.5px solid var(--border)">
+      <div style="width:22px;text-align:center;font-size:${i<3?16:12}px;color:var(--text2)">${i<3?['🥇','🥈','🥉'][i]:i+1}</div>
+      ${avatarHtml(x.m, 30)}
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;justify-content:space-between;gap:8px"><span style="font-size:13px;font-weight:500">${esc(x.m.name)}</span><span style="font-size:11px;color:var(--text2)">${x.list.length}/${ACHV_DEFS.length}</span></div>
+        <div style="background:var(--bg3);border-radius:4px;height:5px;overflow:hidden;margin:4px 0"><div class="bar-fill" style="width:${Math.round(x.list.length/ACHV_DEFS.length*100)}%;background:var(--warn);height:100%;border-radius:4px"></div></div>
+        <div style="display:flex;gap:3px;flex-wrap:wrap">${x.list.slice(0,14).map(a=>`<span title="${esc(a.label)}" style="font-size:15px">${a.icon}</span>`).join('')}${x.list.length>14?`<span style="font-size:11px;color:var(--text2);align-self:center">+${x.list.length-14}</span>`:''}</div>
+      </div></div>`;
+  const dex = ACHV_CATEGORIES.map(cat => {
+    const defs = ACHV_DEFS.filter(d => (d.hidden ? 'hidden' : d.cat) === cat.id);
+    if (!defs.length) return '';
+    return `<div style="font-size:12px;font-weight:500;color:var(--text2);margin:14px 0 8px">${cat.label}</div>
+      <div class="dex-grid">${defs.map(d => {
+        const hs = holders[d.id];
+        const secret = d.hidden && hs.length === 0;
+        const r = achvRarity(hs.length, total);
+        return `<details class="dex-item${hs.length?' got':''}">
+          <summary><span class="dex-icon">${secret?'❓':d.icon}</span>
+            <span style="flex:1;min-width:0"><span class="dex-name">${secret?'???':esc(d.label)}</span><span class="dex-desc">${secret?'아직 아무도 발견하지 못한 히든 업적':esc(d.desc)}</span></span>
+            <span class="dex-rarity" style="color:${r.color}">${r.label}<br><span style="color:var(--text2);font-weight:400">${hs.length}명</span></span></summary>
+          <div class="dex-holders">${hs.length?hs.map(m=>esc(m.name)).join(', '):'아직 달성한 회원이 없어요'}</div>
+        </details>`;
+      }).join('')}</div>`;
+  }).join('');
+  return `<div class="hall-card"><h3>🏅 업적 랭킹</h3>
+    <div style="font-size:11px;color:var(--text2);margin-bottom:6px">전체 기간 기준 · 아이콘은 희귀한 업적부터 표시</div>
+    ${ranking.length===0?'<div style="font-size:13px;color:var(--text2)">아직 업적을 달성한 회원이 없어요.</div>':
+      ranking.slice(0,10).map(rankRow).join('') +
+      (ranking.length>10?`<details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:var(--text2);padding:6px 0">나머지 ${ranking.length-10}명 보기</summary>${ranking.slice(10).map((x,i)=>rankRow(x,i+10)).join('')}</details>`:'')}
+  </div>
+  <div class="hall-card"><details><summary style="cursor:pointer;list-style:none"><h3 style="margin:0;display:inline">📖 업적 도감</h3> <span style="font-size:12px;color:var(--text2)">${ACHV_DEFS.length}종 · 눌러서 펼치기</span></summary>
+    <div style="font-size:11px;color:var(--text2);margin-top:8px">각 업적을 누르면 달성한 회원을 볼 수 있어요. 희귀도는 전체 회원 중 달성한 비율로 정해져요 (전설 ≤5% · 영웅 ≤15% · 희귀 ≤35%).</div>
+    ${dex}
+  </details></div>`;
+}
+
+// ── KIKU 어워즈 (연말 시상식) ─────────────────────────────────────
+// 1년치 벙·게시판 데이터로 "올해의 ~" 상을 자동으로 뽑고, 회원 투표로 인기상을 뽑아
+// 전체 화면 시상식 모드(두구두구 → 발표 → 꽃가루)로 보여준다.
+let awardsYear = null;
+function defaultAwardsYear() { return TODAY.getMonth() === 0 ? TODAY.getFullYear() - 1 : TODAY.getFullYear(); }
+function awardYears() {
+  const ys = new Set(heldBungsSorted().map(b => +b.date.slice(0,4)));
+  ys.add(defaultAwardsYear());
+  return [...ys].sort((a,b) => b - a);
+}
+window.setAwardsYear = function(y) { awardsYear = +y; renderHall(); };
+
+// 동점이면 공동 수상. entries: [{who:{name,m|ms}, value, tie}] (투표 인기상에서 사용)
+function pickAward(entries, min = 1) {
+  const list = rankEntries(entries, min);
+  if (!list.length) return null;
+  const winners = list.filter(e => sameRank(e, list[0]));
+  return { winners, runners: list.filter(e => !winners.includes(e)).slice(0, 2) };
+}
+function rankEntries(entries, min = 1) { return entries.filter(e => e && e.value >= min).sort((a,b) => b.value - a.value || (b.tie||0) - (a.tie||0)); }
+function sameRank(a, b) { return a.value === b.value && (a.tie||0) === (b.tie||0); }
+
+// "상 골고루 나누기": 한 사람이 상을 휩쓸지 않도록 대상을 뺀 상은 한 사람당 최대 2개까지만 (기기별 설정)
+const AWARD_SPREAD_LIMIT = 2;
+function awardSpreadOn() { try { return localStorage.getItem('kiku-awards-spread') !== '0'; } catch (e) { return true; } }
+window.setAwardSpread = function(on) { try { localStorage.setItem('kiku-awards-spread', on ? '1' : '0'); } catch (e) {} renderHall(); };
+// 상을 정하는 순서 (중요한 상부터 먼저 주인을 정함). 화면에 발표하는 순서와는 별개.
+const AWARD_PRIORITY = ['grand','host','streak','steady','rookie','insider','talker','jeongmo','bungae','weekday','weekend','growth','comeback','explorer','titles','hunter','dj','photo','owl','buzz','chemi'];
+
+function calcYearAwards(year, spread = awardSpreadOn()) {
+  const y = String(year);
+  const held = heldBungsSorted();
+  const yb = held.filter(b => b.date.startsWith(y + '-'));
+  const byId = new Map(members.map(m => [m.id, m]));
+  const who = m => ({ name: m.name, m });
+  const S = new Map();
+  const st = id => { if (!S.has(id)) S.set(id, { id, attend:0, host:0, jeongmo:0, bungae:0, weekend:0, weekday:0, months:new Set(), places:new Set(), co:new Set(), h1:0, h2:0, streak:0 }); return S.get(id); };
+  const pairs = new Map();
+  yb.forEach(b => {
+    const att = [...new Set(b.attendees||[])].filter(id => byId.has(id));
+    const dow = parseDateStr(b.date).getDay(), mo = +b.date.slice(5,7), pk = normPlace(b.place);
+    att.forEach(id => {
+      const s = st(id);
+      s.attend++;
+      if (b.type === '번개') s.bungae++; else s.jeongmo++;
+      if (dow === 0 || dow === 6) s.weekend++; else s.weekday++;
+      s.months.add(b.date.slice(0,7));
+      if (pk) s.places.add(pk);
+      if (mo <= 6) s.h1++; else s.h2++;
+      att.forEach(o => { if (o !== id) s.co.add(o); });
+    });
+    for (let i = 0; i < att.length; i++) for (let j = i + 1; j < att.length; j++) {
+      const k = [att[i], att[j]].sort().join('|');
+      pairs.set(k, (pairs.get(k)||0) + 1);
+    }
+    if (b.hostId && byId.has(b.hostId)) st(b.hostId).host++;
+  });
+  members.forEach(m => {
+    let cur = 0, max = 0;
+    yb.forEach(b => { if ((b.attendees||[]).includes(m.id)) { cur++; if (cur > max) max = cur; } else cur = 0; });
+    if (max) st(m.id).streak = max;
+  });
+  // 동점이면 기본적으로 그 해 참석 횟수가 많은 사람이 앞섬
+  const fromStats = (fn, tieFn = s => s.attend) => [...S.values()].map(s => ({ who: who(byId.get(s.id)), value: fn(s), tie: tieFn(s) }));
+  const yearAttend = id => S.get(id)?.attend || 0;
+  // 게시판 (익명 글은 작성자를 드러내지 않도록 제외)
+  const yp = posts.filter(p => !p.anonymous && p.authorUid && postDate(p)?.getFullYear() === +y);
+  const P = new Map();
+  yp.forEach(p => {
+    if (!P.has(p.authorUid)) P.set(p.authorUid, { uid:p.authorUid, name:p.authorName, posts:0, songs:0, photos:0, comments:0, night:0 });
+    const s = P.get(p.authorUid);
+    s.posts++; s.comments += p.commentCount || 0; s.photos += (p.images||[]).length;
+    if (p.type === 'song' && p.songName) s.songs++;
+    if (postDate(p).getHours() < 5) s.night++;
+  });
+  const uidWho = (uid, fallback) => { const m = members.find(x => x.linkedUid === uid); return m ? who(m) : { name: resolveAuthorName(uid, fallback), m:null }; };
+  const fromPosts = fn => [...P.values()].map(s => { const w = uidWho(s.uid, s.name); return { who:w, value:fn(s), tie: s.posts * 1000 + (w.m ? yearAttend(w.m.id) : 0) }; });
+
+  const out = [];
+  const add = (id, icon, title, desc, unit, entries, min = 1, extra) => {
+    const ranked = rankEntries(entries, min);
+    if (ranked.length) out.push({ id, icon, title, desc, unit, ranked, ...(extra||{}) });
+  };
+
+  add('rookie','🌱','올해의 신인상',`${y}년에 새로 들어온 식구 중 가장 많이 함께한 회원`, v=>`${v}회 참석`,
+    members.filter(m => (m.joinDate||'').startsWith(y + '-') && S.has(m.id)).map(m => ({ who:who(m), value:S.get(m.id).attend, tie:S.get(m.id).months.size })));
+  add('dj','🎧','올해의 DJ','노래 추천 게시판에 가장 많은 곡을 올린 회원', v=>`${v}곡 추천`, fromPosts(s => s.songs));
+  add('photo','📸','올해의 사진작가','게시판에 사진을 가장 많이 올린 회원', v=>`사진 ${v}장`, fromPosts(s => s.photos));
+  add('owl','🦉','올해의 올빼미','밤 12시 ~ 새벽 5시에 글을 가장 많이 쓴 회원', v=>`새벽 글 ${v}개`, fromPosts(s => s.night));
+  const topPost = [...yp].sort((a,b) => (b.commentCount||0) - (a.commentCount||0))[0];
+  if (topPost && (topPost.commentCount||0) >= 3) {
+    add('buzz','🗣️','올해의 떡밥 제조기','댓글이 가장 많이 달린 글의 주인공', v=>`댓글 ${v}개`,
+      [{ who:uidWho(topPost.authorUid, topPost.authorName), value:topPost.commentCount }], 1,
+      { note:`"${(topPost.title || topPost.songName || '').slice(0,30)}"` });
+  }
+  add('weekend','🌈','올해의 주말 전사','주말(토·일) 벙에 가장 많이 나온 회원', v=>`주말 벙 ${v}회`, fromStats(s => s.weekend));
+  add('weekday','💼','올해의 퇴근 후 노래방상','평일 벙에 가장 많이 나온 회원', v=>`평일 벙 ${v}회`, fromStats(s => s.weekday));
+  add('bungae','⚡','올해의 번개맨','번개에 가장 많이 참석한 회원', v=>`번개 ${v}회`, fromStats(s => s.bungae));
+  add('jeongmo','🏛️','올해의 정모 지킴이','정모에 가장 많이 참석한 회원', v=>`정모 ${v}회`, fromStats(s => s.jeongmo));
+  add('explorer','🗺️','올해의 탐험가','가장 다양한 장소에서 벙을 즐긴 회원', v=>`${v}곳 방문`, fromStats(s => s.places.size), 3);
+  // 컴백상: 그 해에 돌아온 날 기준으로 직전 참석과의 공백이 가장 길었던 회원 (60일 이상)
+  add('comeback','🧭','올해의 컴백상','오랜 공백을 깨고 돌아온 반가운 얼굴', v=>`${v}일 만의 귀환`, members.map(m => {
+    const ds = held.filter(b => (b.attendees||[]).includes(m.id)).map(b => b.date);
+    let best = 0;
+    for (let i = 1; i < ds.length; i++) if (ds[i].startsWith(y + '-')) best = Math.max(best, daysBetween(parseDateStr(ds[i-1]), parseDateStr(ds[i])));
+    return { who:who(m), value:best, tie:yearAttend(m.id) };
+  }), 60);
+  if (yb.some(b => +b.date.slice(5,7) > 6)) {
+    add('growth','📈','올해의 성장상','상반기보다 하반기에 훨씬 자주 나온 회원', v=>`하반기 +${v}회`, fromStats(s => s.h2 - s.h1), 2);
+  }
+  add('insider','🤝','올해의 인싸상','벙에서 가장 많은 회원을 만난 사람', v=>`${v}명과 함께`, fromStats(s => s.co.size));
+  add('chemi','👯','올해의 케미상','가장 자주 함께 벙에 나온 환상의 짝꿍', v=>`${v}번 함께`, [...pairs.entries()].map(([k, v]) => {
+    const [a, b] = k.split('|').map(id => byId.get(id));
+    return { who:{ name:`${a.name} & ${b.name}`, ms:[a, b] }, value:v, tie:-(yearAttend(a.id) + yearAttend(b.id)) };
+  }), 3);
+  add('talker','💬','올해의 소통왕','글을 많이 쓰고 댓글도 많이 받은 회원', v=>`글+받은 댓글 ${v}`, fromPosts(s => s.posts + s.comments), 2);
+  const titleTally = new Map();
+  seasonAwards.filter(r => typeof r?.ym === 'string' && r.ym.startsWith(y + '-') && r.awards).forEach(r => Object.values(r.awards).forEach(a => {
+    if (!a?.name || a.name === '익명') return;
+    const m = (a.uid && members.find(x => x.linkedUid === a.uid)) || members.find(x => x.name === a.name);
+    const k = m ? m.id : a.name;
+    if (!titleTally.has(k)) titleTally.set(k, { who: m ? who(m) : { name:a.name, m:null }, value:0, tie: m ? yearAttend(m.id) : 0 });
+    titleTally.get(k).value++;
+  }));
+  add('titles','🎖️','올해의 칭호 수집가','"이달의 칭호"를 가장 많이 받은 회원', v=>`칭호 ${v}개`, [...titleTally.values()], 2);
+  add('hunter','🏅','업적 사냥꾼','업적을 가장 많이 모은 회원 (전체 기간)', v=>`업적 ${v}개`,
+    members.map(m => ({ who:who(m), value:getAchievements(m).filter(a => a.unlocked).length, tie:memberActivity(m).attended.length })));
+  add('steady','📅','올해의 꾸준상','가장 많은 달에 빠짐없이 얼굴을 비춘 회원', v=>`${v}개월 출석`, fromStats(s => s.months.size), 2);
+  add('streak','🔥','올해의 불꽃상','가장 길게 연속으로 참석한 회원', v=>`${v}연속 참석`, fromStats(s => s.streak), 2);
+  add('host','👑','올해의 벙주상','가장 많은 벙을 열어준 고마운 벙주', v=>`벙주 ${v}회`, fromStats(s => s.host));
+  add('grand','🏆','올해의 대상','올 한 해 가장 많이 KIKU와 함께한 회원', v=>`${v}회 참석`, fromStats(s => s.attend, s => s.months.size), 1, { grand:true });
+
+  // 수상자 정하기 (중요한 상부터). 골고루 나누기가 켜져 있으면 이미 2개 받은 사람은 다음 순위에게 양보
+  const wins = new Map();
+  const keyOf = e => e.who.ms ? null : e.who.m ? e.who.m.id : 'n:' + e.who.name;
+  const order = [...out].sort((a,b) => (AWARD_PRIORITY.indexOf(a.id) + 1 || 99) - (AWARD_PRIORITY.indexOf(b.id) + 1 || 99));
+  order.forEach(a => {
+    const r = a.ranked, skipped = [];
+    let i = 0, winners = [];
+    while (i < r.length) {
+      let j = i;
+      while (j < r.length && sameRank(r[j], r[i])) j++;
+      const group = r.slice(i, j);
+      const ok = (!spread || a.grand) ? group : group.filter(e => { const k = keyOf(e); return !k || (wins.get(k)||0) < AWARD_SPREAD_LIMIT; });
+      skipped.push(...group.filter(e => !ok.includes(e)));
+      i = j;
+      if (ok.length) { winners = ok; break; }
+    }
+    a.winners = winners;
+    a.runners = r.slice(i, i + 2);
+    if (skipped.length) a.yielded = `${skipped.slice(0,3).map(e => e.who.name).join(', ')}${skipped.length>3?' 외':''} 님은 이미 상을 ${AWARD_SPREAD_LIMIT}개 받아서 다음 순위에게 양보했어요`;
+    if (!a.grand) winners.forEach(e => { const k = keyOf(e); if (k) wins.set(k, (wins.get(k)||0) + 1); });
+  });
+  return out.filter(a => a.winners.length);
+}
+
+function calcYearRecap(year) {
+  const y = String(year);
+  const yb = heldBungsSorted().filter(b => b.date.startsWith(y + '-'));
+  if (!yb.length) return null;
+  const memberIds = new Set(members.map(m => m.id));
+  const totalAttend = yb.reduce((s,b) => s + (b.attendees||[]).length, 0);
+  const unique = new Set(yb.flatMap(b => (b.attendees||[]).filter(id => memberIds.has(id)))).size;
+  const monthCount = {};
+  yb.forEach(b => { const k = b.date.slice(0,7); monthCount[k] = (monthCount[k]||0) + 1; });
+  const busiest = Object.keys(monthCount).sort((a,b) => monthCount[b] - monthCount[a])[0];
+  const hl = periodHighlights(yb);
+  const songCount = {};
+  posts.filter(p => p.type === 'song' && p.songName && postDate(p)?.getFullYear() === +y)
+    .sort((a,b) => a.createdAt.seconds - b.createdAt.seconds)
+    .forEach(p => { const k = p.songName.trim().toLowerCase(); if (!songCount[k]) songCount[k] = { song:p.songName.trim(), artist:p.artistName||'', count:0 }; songCount[k].count++; });
+  const topSong = Object.values(songCount).sort((a,b) => b.count - a.count)[0] || null;
+  return {
+    year:+y, bungCount:yb.length, jeongmo:yb.filter(b => b.type !== '번개').length, bungae:yb.filter(b => b.type === '번개').length,
+    totalAttend, avgAttend:Math.round(totalAttend / yb.length * 10) / 10, unique,
+    newMembers:members.filter(m => (m.joinDate||'').startsWith(y + '-')).length,
+    busiest: busiest ? { label:`${+busiest.slice(5)}월`, count:monthCount[busiest] } : null,
+    biggest: hl.biggest, topPlace: hl.topPlace, topDow: hl.topDow, topSong,
+    postCount: posts.filter(p => postDate(p)?.getFullYear() === +y).length,
+  };
+}
+
+// ── 회원 투표 인기상 ──
+// yearAwards/{연도}: {voteCategories, voteOpen, resultsOpen}, yearAwardVotes/{연도}_{uid}: {year, uid, votes:{부문id: 회원id}}
+const DEFAULT_VOTE_CATEGORIES = [
+  {id:'mood', icon:'🥳', title:'올해의 분위기 메이커', desc:'이 사람만 오면 벙이 살아난다'},
+  {id:'vocal', icon:'🎤', title:'올해의 보컬상', desc:'귀가 호강했던 그 목소리'},
+  {id:'reaction', icon:'👏', title:'올해의 리액션 장인', desc:'탬버린·박수·떼창 담당'},
+  {id:'stage', icon:'🕺', title:'올해의 무대 장인', desc:'노래방을 콘서트장으로 만든 사람'},
+  {id:'angel', icon:'💖', title:'올해의 천사상', desc:'늘 먼저 챙겨주고 배려해준 사람'},
+  {id:'popular', icon:'⭐', title:'올해의 인기상', desc:'올해 KIKU를 가장 빛낸 단 한 사람'},
+];
+function awardsDbError(e) {
+  return e?.code === 'permission-denied'
+    ? '권한이 없어요. Firebase 콘솔 → Firestore Database → 규칙에서 yearAwards, yearAwardVotes 컬렉션 읽기/쓰기를 허용해야 투표 기능을 쓸 수 있어요.'
+    : '오류가 발생했어요: ' + (e?.message || e);
+}
+async function loadAwardVoteState(year, withAllVotes) {
+  const cfgSnap = await getDoc(doc(db, 'yearAwards', String(year)));
+  const cfg = cfgSnap.exists() ? cfgSnap.data() : {};
+  const state = {
+    year, categories: Array.isArray(cfg.voteCategories) && cfg.voteCategories.length ? cfg.voteCategories : DEFAULT_VOTE_CATEGORIES,
+    voteOpen: !!cfg.voteOpen, resultsOpen: !!cfg.resultsOpen, votes: [], myVote: null,
+  };
+  // 다른 사람이 누구를 뽑았는지는 운영진이거나 결과가 공개된 뒤에만 불러옴
+  if (withAllVotes && (isAdmin || state.resultsOpen)) {
+    const snap = await getDocs(collection(db, 'yearAwardVotes'));
+    state.votes = snap.docs.map(d => d.data()).filter(v => String(v.year) === String(year));
+  }
+  if (currentUser) {
+    const mine = await getDoc(doc(db, 'yearAwardVotes', `${year}_${currentUser.uid}`));
+    state.myVote = mine.exists() ? mine.data() : null;
+  }
+  return state;
+}
+function voteResultAwards(vs) {
+  return vs.categories.map(cat => {
+    const tally = {};
+    vs.votes.forEach(v => { const id = v.votes?.[cat.id]; if (id) tally[id] = (tally[id]||0) + 1; });
+    const r = pickAward(Object.entries(tally).map(([id, c]) => { const m = members.find(x => x.id === id); return m ? { who:{ name:m.name, m }, value:c } : null; }));
+    return r ? { id:'vote_' + cat.id, icon:cat.icon || '🗳️', title:cat.title, desc:cat.desc || '회원 투표로 뽑은 상', unit:v=>`${v}표`, vote:true, ...r } : null;
+  }).filter(Boolean);
+}
+
+window.openAwardVote = async function(year) {
+  if (!currentUser) { requireLogin('인기상 투표는 로그인 후 참여할 수 있어요.'); return; }
+  openModal(`<div class="modal-title">🗳️ ${year} 인기상 투표</div><div style="font-size:13px;color:var(--text2)">불러오는 중...</div>`);
+  let vs;
+  try { vs = await loadAwardVoteState(year, true); }
+  catch (e) { openModal(`<div class="modal-title">🗳️ ${year} 인기상 투표</div><div class="alert alert-warning">${esc(awardsDbError(e))}</div><div class="flex" style="justify-content:flex-end"><button class="btn" onclick="closeModal()">닫기</button></div>`); return; }
+  const me = members.find(m => m.linkedUid === currentUser.uid);
+  const mine = vs.myVote?.votes || {};
+  const candidates = sortMembersByName(members.filter(m => !me || m.id !== me.id));
+  if (!vs.voteOpen) {
+    const results = vs.resultsOpen ? voteResultAwards(vs) : [];
+    openModal(`<div class="modal-title">🗳️ ${year} 인기상 투표</div>
+      <div class="alert alert-info"><i class="ti ti-info-circle"></i>${vs.resultsOpen ? '투표가 끝났어요. 결과를 확인해보세요!' : '아직 투표가 열리지 않았어요. 운영진이 투표를 열면 참여할 수 있어요.'}</div>
+      ${results.map(a => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:0.5px solid var(--border)"><span style="font-size:20px">${a.icon}</span><div style="flex:1"><div style="font-size:13px;font-weight:500">${esc(a.title)}</div></div><div style="font-weight:500;color:var(--warn)">${a.winners.map(w => esc(w.who.name)).join(', ')} <span style="font-size:11px;color:var(--text2)">${a.unit(a.winners[0].value)}</span></div></div>`).join('')}
+      <div class="flex" style="justify-content:flex-end;margin-top:12px"><button class="btn" onclick="closeModal()">닫기</button></div>`);
+    return;
+  }
+  openModal(`<div class="modal-title">🗳️ ${year} 인기상 투표</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:12px">부문마다 한 명씩 골라주세요. 투표가 열려 있는 동안 언제든 바꿀 수 있고, 결과는 시상식에서 공개돼요.${me?' (본인은 뽑을 수 없어요)':''}</div>
+    ${vs.categories.map(c => `<div style="margin-bottom:12px">
+      <div style="font-size:13px;font-weight:500">${esc(c.icon||'🗳️')} ${esc(c.title)}</div>
+      ${c.desc?`<div style="font-size:11px;color:var(--text2);margin-bottom:4px">${esc(c.desc)}</div>`:''}
+      <select class="award-vote-select" data-cat="${esc(c.id)}" style="width:100%"><option value="">선택 안 함</option>${candidates.map(m => `<option value="${esc(m.id)}"${mine[c.id]===m.id?' selected':''}>${esc(m.name)}</option>`).join('')}</select>
+    </div>`).join('')}
+    <div class="flex" style="justify-content:flex-end;gap:8px"><button class="btn" onclick="closeModal()">취소</button><button class="btn btn-primary" id="award-vote-submit" onclick="submitAwardVote(${year})">${vs.myVote?'투표 수정':'투표하기'}</button></div>`);
+};
+window.submitAwardVote = async function(year) {
+  const votes = {};
+  document.querySelectorAll('.award-vote-select').forEach(s => { if (s.value) votes[s.dataset.cat] = s.value; });
+  if (!Object.keys(votes).length) { alert('한 부문 이상 골라주세요.'); return; }
+  const btn = document.getElementById('award-vote-submit');
+  btn.disabled = true;
+  try {
+    await setDoc(doc(db, 'yearAwardVotes', `${year}_${currentUser.uid}`), { year:+year, uid:currentUser.uid, votes, updatedAt:serverTimestamp() });
+    closeModal();
+    toast('투표했어요! 결과는 시상식에서 🎉');
+  } catch (e) { alert(awardsDbError(e)); btn.disabled = false; }
+};
+
+let _awardVoteAdminCats = [];
+window.openAwardVoteAdmin = async function(year) {
+  if (!isAdmin) return;
+  openModal(`<div class="modal-title">⚙️ ${year} 인기상 투표 관리</div><div style="font-size:13px;color:var(--text2)">불러오는 중...</div>`);
+  let vs;
+  try { vs = await loadAwardVoteState(year, true); }
+  catch (e) { openModal(`<div class="modal-title">⚙️ 투표 관리</div><div class="alert alert-warning">${esc(awardsDbError(e))}</div><div class="flex" style="justify-content:flex-end"><button class="btn" onclick="closeModal()">닫기</button></div>`); return; }
+  _awardVoteAdminCats = vs.categories.map(c => ({ ...c }));
+  const results = voteResultAwards(vs);
+  openModal(`<div class="modal-title">⚙️ ${year} 인기상 투표 관리</div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" id="av-open" ${vs.voteOpen?'checked':''}> 투표 받기 (켜두면 회원들이 투표할 수 있어요)</label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px"><input type="checkbox" id="av-results" ${vs.resultsOpen?'checked':''}> 결과 공개 (끄면 운영진만 볼 수 있고, 시상식 모드에서는 운영진 화면에만 나와요)</label>
+      <div style="font-size:12px;color:var(--text2)">지금까지 ${vs.votes.length}명 투표</div>
+    </div>
+    <div style="font-size:12px;font-weight:600;margin-bottom:6px">투표 부문</div>
+    <div id="av-cats"></div>
+    <button class="btn btn-sm" onclick="addAwardVoteCat()" style="margin-bottom:14px"><i class="ti ti-plus"></i> 부문 추가</button>
+    <details style="margin-bottom:14px"><summary style="cursor:pointer;font-size:13px;font-weight:500">📊 결과 미리보기 (스포 주의)</summary>
+      ${results.length ? results.map(a => `<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:0.5px solid var(--border);font-size:13px"><span>${a.icon}</span><span style="flex:1">${esc(a.title)}</span><strong>${a.winners.map(w => esc(w.who.name)).join(', ')}</strong><span style="color:var(--text2);font-size:11px">${a.unit(a.winners[0].value)}</span></div>`).join('') : '<div style="font-size:12px;color:var(--text2);padding:6px 0">아직 표가 없어요.</div>'}
+    </details>
+    <div class="flex" style="justify-content:flex-end;gap:8px"><button class="btn" onclick="closeModal()">닫기</button><button class="btn btn-primary" id="av-save" onclick="saveAwardVoteAdmin(${year})">저장</button></div>`);
+  renderAwardVoteCats();
+};
+function renderAwardVoteCats() {
+  const el = document.getElementById('av-cats');
+  if (!el) return;
+  el.innerHTML = _awardVoteAdminCats.map((c, i) => `<div style="display:flex;gap:6px;margin-bottom:6px;align-items:center">
+    <input type="text" value="${esc(c.icon||'')}" maxlength="4" style="width:46px;text-align:center" oninput="_awardVoteCatEdit(${i},'icon',this.value)" aria-label="아이콘">
+    <div style="flex:1;display:flex;flex-direction:column;gap:4px;min-width:0">
+      <input type="text" value="${esc(c.title||'')}" placeholder="부문 이름" oninput="_awardVoteCatEdit(${i},'title',this.value)">
+      <input type="text" value="${esc(c.desc||'')}" placeholder="한 줄 설명 (선택)" style="font-size:12px" oninput="_awardVoteCatEdit(${i},'desc',this.value)">
+    </div>
+    <span style="cursor:pointer;color:var(--text2);padding:0 4px;font-size:16px" title="부문 삭제" onclick="removeAwardVoteCat(${i})">×</span>
+  </div>`).join('') || '<div style="font-size:12px;color:var(--text2);margin-bottom:6px">부문이 없어요.</div>';
+}
+window._awardVoteCatEdit = function(i, k, v) { if (_awardVoteAdminCats[i]) _awardVoteAdminCats[i][k] = v; };
+window.addAwardVoteCat = function() { _awardVoteAdminCats.push({ id:'c' + Date.now().toString(36), icon:'🏅', title:'', desc:'' }); renderAwardVoteCats(); };
+window.removeAwardVoteCat = function(i) { _awardVoteAdminCats.splice(i, 1); renderAwardVoteCats(); };
+window.saveAwardVoteAdmin = async function(year) {
+  const cats = _awardVoteAdminCats.map(c => ({ id:c.id, icon:(c.icon||'').trim() || '🏅', title:(c.title||'').trim(), desc:(c.desc||'').trim() })).filter(c => c.title);
+  if (!cats.length) { alert('부문을 하나 이상 입력해주세요.'); return; }
+  const btn = document.getElementById('av-save');
+  btn.disabled = true;
+  try {
+    await setDoc(doc(db, 'yearAwards', String(year)), {
+      year:+year, voteCategories:cats, voteOpen:document.getElementById('av-open').checked,
+      resultsOpen:document.getElementById('av-results').checked, updatedAt:serverTimestamp()
+    }, { merge:true });
+    closeModal();
+    toast('투표 설정을 저장했어요');
+  } catch (e) { alert(awardsDbError(e)); btn.disabled = false; }
+};
+
+// ── 명예의 전당 상단 배너 ──
+function renderYearAwardsBanner() {
+  const y = awardsYear || defaultAwardsYear();
+  const recap = calcYearRecap(y);
+  return `<div class="awards-banner">
+    <div class="awards-kicker">KIKU AWARDS ${y}</div>
+    <div class="awards-title">🏆 ${y} 올해의 KIKU 시상식</div>
+    <div class="awards-sub">${recap ? `${recap.bungCount}번의 벙, ${recap.unique}명이 함께한 한 해. 활동 기록으로 뽑은 '올해의 ~' 상과 회원 투표 인기상을 시상식처럼 하나씩 발표해보세요.` : `${y}년에는 아직 벙 기록이 없어요.`}</div>
+    <div class="awards-actions">
+      <select onchange="setAwardsYear(this.value)" aria-label="시상 연도">${awardYears().map(v => `<option value="${v}"${v===y?' selected':''}>${v}년</option>`).join('')}</select>
+      <button class="btn btn-sm awards-btn-main" onclick="openAwardsCeremony(${y})" ${recap?'':'disabled'}>🎬 시상식 시작</button>
+      <button class="btn btn-sm awards-btn" onclick="openAwardsResults(${y})" ${recap?'':'disabled'}>📋 수상 결과</button>
+      <button class="btn btn-sm awards-btn" onclick="openAwardVote(${y})">🗳️ 인기상 투표</button>
+      ${isAdmin?`<button class="btn btn-sm awards-btn" onclick="openAwardVoteAdmin(${y})">⚙️ 투표 관리</button>`:''}
+    </div>
+    <label class="awards-spread"><input type="checkbox" ${awardSpreadOn()?'checked':''} onchange="setAwardSpread(this.checked)"> 🎁 상 골고루 나누기 — 한 사람이 휩쓸지 않게 최대 ${AWARD_SPREAD_LIMIT}개까지 (대상 제외)</label>
+  </div>`;
+}
+
+function awardWinnerAvatars(w, size) {
+  const ms = w.who.ms || (w.who.m ? [w.who.m] : []);
+  return ms.length ? ms.map(m => avatarHtml(m, size)).join('') : avatarHtml({ name:w.who.name }, size);
+}
+
+// ── 수상 결과 (스포 방지: 이름을 눌러야 보임) ──
+window.openAwardsResults = async function(year) {
+  const recap = calcYearRecap(year);
+  if (!recap) return;
+  const awards = calcYearAwards(year);
+  let voteHtml = '';
+  try {
+    const vs = await loadAwardVoteState(year, true);
+    const va = voteResultAwards(vs);
+    voteHtml = (isAdmin || vs.resultsOpen) && va.length ? awardsGridHtml(va, '🗳️ 회원 투표 인기상')
+      : `<div style="font-size:12px;color:var(--text2);margin-top:14px">🗳️ 회원 투표 인기상은 ${vs.voteOpen?'투표가 진행 중이에요. 결과는 시상식에서 공개돼요!':vs.resultsOpen?'아직 표가 없어요.':'시상식에서 공개돼요.'}</div>`;
+  } catch (e) {}
+  openModal(`<div class="modal-title">📋 ${year} KIKU 어워즈 수상 결과</div>
+    <div class="hl-grid" style="margin-bottom:14px">
+      ${highlightTile('🎤','벙', `${recap.bungCount}회`, `정모 ${recap.jeongmo} · 번개 ${recap.bungae}`)}
+      ${highlightTile('👥','함께한 회원', `${recap.unique}명`, `연인원 ${recap.totalAttend}명 · 평균 ${recap.avgAttend}명`)}
+      ${highlightTile('🌱','새 식구', `${recap.newMembers}명`, '')}
+      ${recap.busiest?highlightTile('🔥','가장 뜨거웠던 달', recap.busiest.label, `벙 ${recap.busiest.count}회`):''}
+      ${recap.topPlace?highlightTile('📍','올해의 성지', esc(recap.topPlace.name), `${recap.topPlace.count}회`):''}
+      ${recap.topSong?highlightTile('🎵','올해의 노래', esc(recap.topSong.song), `${esc(recap.topSong.artist)} · ${recap.topSong.count}번 추천`):''}
+    </div>
+    <div class="flex-between" style="margin-bottom:6px"><span style="font-size:12px;color:var(--text2)">🙈 스포 방지 — 이름 부분을 누르면 공개돼요</span><button class="btn btn-sm" onclick="document.querySelectorAll('.spoiler').forEach(s=>s.classList.add('show'))">모두 공개</button></div>
+    ${awardsGridHtml(awards, '🏆 활동 기록으로 뽑은 상')}
+    ${voteHtml}
+    <div class="flex" style="justify-content:flex-end;margin-top:14px"><button class="btn" onclick="closeModal()">닫기</button></div>`, 'lg');
+};
+function awardsGridHtml(list, heading) {
+  return `<div style="font-size:13px;font-weight:600;margin:14px 0 8px">${heading}</div>
+    <div class="award-grid">${list.map(a => `<div class="award-card${a.grand?' grand':''}">
+      <div style="display:flex;align-items:center;gap:8px"><span style="font-size:24px">${a.icon}</span><div style="min-width:0"><div style="font-size:13px;font-weight:600">${esc(a.title)}</div><div style="font-size:11px;color:var(--text2)">${esc(a.desc)}</div></div></div>
+      <button class="spoiler" onclick="this.classList.toggle('show')"><span>${a.winners.map(w => esc(w.who.name)).join(', ')}</span> <small>${a.unit(a.winners[0].value)}${a.winners.length>1?' · 공동 수상':''}</small>${a.yielded?`<br><small>🎁 ${esc(a.yielded)}</small>`:''}</button>
+      ${a.note?`<div style="font-size:11px;color:var(--text2)">${esc(a.note)}</div>`:''}
+    </div>`).join('')}</div>`;
+}
+
+// ── 시상식 모드 (전체 화면 발표) ──
+let _cer = null;
+window.openAwardsCeremony = async function(year) {
+  const recap = calcYearRecap(year);
+  if (!recap) { alert(`${year}년에는 벙 기록이 없어서 시상식을 열 수 없어요.`); return; }
+  const awards = calcYearAwards(year);
+  let voteAwards = [], voteNote = '';
+  try {
+    const vs = await loadAwardVoteState(year, true);
+    if (isAdmin || vs.resultsOpen) voteAwards = voteResultAwards(vs);
+    else if (vs.votes.length || vs.voteOpen) voteNote = '회원 투표 인기상은 결과가 공개된 뒤(또는 운영진 화면)에서 발표돼요.';
+  } catch (e) {}
+  const grand = awards.filter(a => a.grand), rest = awards.filter(a => !a.grand);
+  const slides = [
+    { t:'title', voteNote }, { t:'recap1' }, { t:'recap2' },
+    ...rest.map(a => ({ t:'award', a })),
+    ...(voteAwards.length ? [{ t:'section', icon:'🗳️', title:'회원 투표 인기상', sub:'회원들이 직접 뽑은 상을 발표합니다' }] : []),
+    ...voteAwards.map(a => ({ t:'award', a })),
+    ...(grand.length ? [{ t:'section', icon:'✨', title:'그리고 마지막 상', sub:'올해의 대상을 발표합니다' }] : []),
+    ...grand.map(a => ({ t:'award', a })),
+    { t:'end' },
+  ];
+  const awardSlides = slides.filter(s => s.t === 'award');
+  awardSlides.forEach((s, i) => { s.no = i + 1; s.total = awardSlides.length; });
+  _cer = { year, recap, slides, all:[...rest, ...voteAwards, ...grand], idx:0, revealed:new Set() };
+  const el = document.createElement('div');
+  el.id = 'kk-ceremony';
+  el.className = 'cer';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.setAttribute('aria-label', `${year} KIKU 어워즈 시상식`);
+  el.innerHTML = `<div class="cer-top"><span class="cer-brand">KIKU AWARDS <b>${year}</b></span><span class="cer-count" id="cer-count"></span>
+      <button class="cer-icon-btn" onclick="toggleCeremonyFullscreen()" title="전체 화면" aria-label="전체 화면"><i class="ti ti-maximize"></i></button>
+      <button class="cer-icon-btn" onclick="closeAwardsCeremony()" title="닫기 (Esc)" aria-label="닫기"><i class="ti ti-x"></i></button></div>
+    <div class="cer-stage" id="cer-stage" onclick="ceremonyNext()"></div>
+    <div class="cer-nav"><button class="cer-nav-btn" onclick="ceremonyPrev()"><i class="ti ti-chevron-left"></i> 이전</button>
+      <div class="cer-progress"><div id="cer-progress-fill"></div></div>
+      <button class="cer-nav-btn" id="cer-next-btn" onclick="ceremonyNext()">다음 <i class="ti ti-chevron-right"></i></button></div>
+    <div class="cer-confetti" id="cer-confetti" aria-hidden="true"></div>`;
+  document.body.appendChild(el);
+  document.body.classList.add('cer-open');
+  pushOverlayHistory();
+  renderCeremonySlide();
+};
+window.closeAwardsCeremony = function(opts) {
+  const el = document.getElementById('kk-ceremony');
+  if (!el) return;
+  el.remove();
+  document.body.classList.remove('cer-open');
+  _cer = null;
+  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  if (!(opts && opts.fromHistory)) popOverlayHistory();
+};
+window.toggleCeremonyFullscreen = function() {
+  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  else document.getElementById('kk-ceremony')?.requestFullscreen?.().catch(() => toast('이 브라우저는 전체 화면을 지원하지 않아요', 'info'));
+};
+window.ceremonyNext = function() {
+  if (!_cer) return;
+  const s = _cer.slides[_cer.idx];
+  if (s.t === 'award' && !_cer.revealed.has(_cer.idx)) { _cer.revealed.add(_cer.idx); renderCeremonySlide(true); return; }
+  if (_cer.idx < _cer.slides.length - 1) { _cer.idx++; renderCeremonySlide(); }
+};
+window.ceremonyPrev = function() {
+  if (!_cer || _cer.idx === 0) return;
+  _cer.idx--; renderCeremonySlide();
+};
+
+function cerWinnerHtml(a) {
+  const many = a.winners.length > 1;
+  return `<div class="cer-winners${many?' many':''}">${a.winners.map(w => `<div class="cer-winner">
+      <div class="cer-avatars">${awardWinnerAvatars(w, many ? 72 : 112)}</div>
+      <div class="cer-name">${esc(w.who.name)}</div>
+    </div>`).join('')}</div>
+    <div class="cer-value">${a.unit(a.winners[0].value)}${many?' · 공동 수상':''}</div>
+    ${a.note?`<div class="cer-note">${esc(a.note)}</div>`:''}
+    ${a.yielded?`<div class="cer-note">🎁 상 골고루 나누기 — 순위가 더 높은 회원이 다른 상을 받게 되어 이 상은 다음 순위에게 돌아갔어요</div>`:''}
+    ${a.runners.length?`<div class="cer-runners">${a.runners.map((r, i) => `<span>${a.winners.length + i + 1}위 ${esc(r.who.name)} <small>${a.unit(r.value)}</small></span>`).join('')}</div>`:''}`;
+}
+
+function renderCeremonySlide(justRevealed) {
+  const c = _cer;
+  if (!c) return;
+  const stage = document.getElementById('cer-stage');
+  const s = c.slides[c.idx];
+  const r = c.recap;
+  let html = '';
+  if (s.t === 'title') {
+    html = `<div class="cer-slide">
+      <div class="cer-trophy">🏆</div>
+      <div class="cer-kicker">THE ${c.year}</div>
+      <div class="cer-h1">KIKU AWARDS</div>
+      <div class="cer-p">올 한 해 함께 노래한 모두에게 보내는 작은 시상식</div>
+      ${s.voteNote?`<div class="cer-small">${esc(s.voteNote)}</div>`:''}
+      <div class="cer-hint">화면을 누르거나 → 키를 눌러 시작하세요</div></div>`;
+  } else if (s.t === 'recap1') {
+    html = `<div class="cer-slide">
+      <div class="cer-kicker">${c.year} KIKU 결산</div>
+      <div class="cer-h2">올해 우리는</div>
+      <div class="cer-stats">
+        <div><b data-count="${r.bungCount}">0</b><span>번의 벙</span></div>
+        <div><b data-count="${r.totalAttend}">0</b><span>명이 모였고 (연인원)</span></div>
+        <div><b data-count="${r.unique}">0</b><span>명이 함께했고</span></div>
+        <div><b data-count="${r.newMembers}">0</b><span>명의 새 식구를 맞았어요</span></div>
+      </div></div>`;
+  } else if (s.t === 'recap2') {
+    const items = [
+      r.busiest && ['🔥','가장 뜨거웠던 달', r.busiest.label, `벙 ${r.busiest.count}번`],
+      r.biggest && ['🎉','가장 북적였던 벙', `${(r.biggest.attendees||[]).length}명`, `${formatDate(r.biggest.date)} ${r.biggest.name||''}`],
+      r.topPlace && ['📍','올해의 성지', r.topPlace.name, `${r.topPlace.count}번 방문`],
+      r.topDow && ['📆','우리가 사랑한 요일', r.topDow.label, `벙 ${r.topDow.count}번`],
+      r.topSong && ['🎵','올해의 노래', r.topSong.song, `${r.topSong.artist?r.topSong.artist+' · ':''}${r.topSong.count}번 추천`],
+    ].filter(Boolean);
+    html = `<div class="cer-slide">
+      <div class="cer-kicker">${c.year} KIKU 결산</div>
+      <div class="cer-h2">올해의 순간들</div>
+      <div class="cer-moments">${items.map((it, i) => `<div class="cer-moment" style="animation-delay:${i*0.15}s"><span class="cer-moment-icon">${it[0]}</span><div><div class="cer-moment-label">${it[1]}</div><div class="cer-moment-value">${esc(it[2])}</div><div class="cer-moment-sub">${esc(it[3])}</div></div></div>`).join('')}</div></div>`;
+  } else if (s.t === 'section') {
+    html = `<div class="cer-slide"><div class="cer-trophy">${s.icon}</div><div class="cer-h2">${esc(s.title)}</div><div class="cer-p">${esc(s.sub)}</div></div>`;
+  } else if (s.t === 'award') {
+    const a = s.a, open = c.revealed.has(c.idx);
+    html = `<div class="cer-slide${a.grand?' grand':''}">
+      <div class="cer-kicker">${a.grand?'GRAND PRIZE':a.vote?'VOTE AWARD':'AWARD'} ${String(s.no).padStart(2,'0')} / ${s.total}</div>
+      <div class="cer-award-icon${open?'':' float'}">${a.icon}</div>
+      <div class="cer-h2">${esc(a.title)}</div>
+      <div class="cer-p">${esc(a.desc)}</div>
+      ${open ? `<div class="cer-reveal">${cerWinnerHtml(a)}</div>`
+        : `<div class="cer-drum">두구두구두구<span>.</span><span>.</span><span>.</span></div><div class="cer-hint">눌러서 발표</div>`}
+    </div>`;
+  } else if (s.t === 'end') {
+    html = `<div class="cer-slide">
+      <div class="cer-trophy">💛</div>
+      <div class="cer-h2">올해도 함께해줘서 고마워요</div>
+      <div class="cer-p">${c.year + 1}년에도 KIKU에서 같이 노래해요 🎤</div>
+      <div class="cer-summary">${c.all.map(a => `<div><span>${a.icon}</span><b>${esc(a.title)}</b><em>${a.winners.map(w => esc(w.who.name)).join(', ')}</em></div>`).join('')}</div>
+    </div>`;
+  }
+  stage.innerHTML = html;
+  const awardNow = s.t === 'award' && !c.revealed.has(c.idx);
+  document.getElementById('cer-count').textContent = `${c.idx + 1} / ${c.slides.length}`;
+  document.getElementById('cer-progress-fill').style.width = `${(c.idx + 1) / c.slides.length * 100}%`;
+  const nextBtn = document.getElementById('cer-next-btn');
+  nextBtn.innerHTML = awardNow ? '🥁 발표!' : c.idx === c.slides.length - 1 ? '끝' : '다음 <i class="ti ti-chevron-right"></i>';
+  nextBtn.disabled = !awardNow && c.idx === c.slides.length - 1;
+  stage.querySelectorAll('[data-count]').forEach(el => cerCountUp(el, +el.dataset.count));
+  // 다음 상으로 넘어가면 앞 상의 꽃가루는 치워서 두구두구 화면을 깔끔하게
+  if (!justRevealed) { const cf = document.getElementById('cer-confetti'); if (cf) cf.innerHTML = ''; }
+  if (justRevealed) cerConfetti(s.a.grand ? 200 : 110);
+  if (s.t === 'end') cerConfetti(160);
+}
+
+function cerCountUp(el, target) {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || target <= 0) { el.textContent = target; return; }
+  const start = performance.now(), dur = 1200;
+  const tick = now => {
+    if (!el.isConnected) return;
+    const t = Math.min(1, (now - start) / dur);
+    el.textContent = Math.round(target * (1 - Math.pow(1 - t, 3)));
+    if (t < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+function cerConfetti(n) {
+  const box = document.getElementById('cer-confetti');
+  if (!box || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const colors = ['#F5C451','#FF6B8B','#7C9CFF','#5EE6B0','#FFFFFF','#FF9F43','#C084FC'];
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < n; i++) {
+    const p = document.createElement('i');
+    const size = 6 + Math.random() * 8;
+    p.style.cssText = `left:${Math.random()*100}%;width:${size}px;height:${size*0.45}px;background:${colors[i % colors.length]};animation-duration:${2.4 + Math.random()*2.2}s;animation-delay:${Math.random()*0.5}s;--drift:${(Math.random()*2-1)*120}px;--spin:${(Math.random()*2-1)*900}deg`;
+    frag.appendChild(p);
+  }
+  box.appendChild(frag);
+  setTimeout(() => { if (box.isConnected) [...box.children].slice(0, n).forEach(x => x.remove()); }, 5200);
 }
 
 function renderReport() {
@@ -2433,7 +3412,7 @@ function renderReport() {
       <table style="min-width:520px"><thead><tr><th>월</th><th>횟수</th><th>정모</th><th>번개</th><th>평균 참석</th><th>그래프</th></tr></thead><tbody>
       ${months.map(k=>{
         const m=monthMap[k];const avg=m.count>0?Math.round(m.attendTotal/m.count):0;const [y,mo]=k.split('-');
-        return `<tr><td><strong>${y}년 ${parseInt(mo)}월</strong></td><td>${m.count}회</td>
+        return `<tr class="report-row" onclick="goStatsMonth('${k}')" title="${y}년 ${parseInt(mo)}월 통계 자세히 보기"><td><strong>${y}년 ${parseInt(mo)}월</strong></td><td>${m.count}회</td>
           <td><span class="badge badge-jeongmo">${m.jeongmo}</span></td><td><span class="badge badge-bungae">${m.bungae}</span></td><td>${avg}명</td>
           <td style="min-width:100px"><div style="background:var(--bg3);border-radius:4px;height:8px;overflow:hidden"><div class="bar-fill" style="width:${Math.round(m.count/maxCount*100)}%;background:var(--info);height:100%;border-radius:4px"></div></div></td>
         </tr>`;
@@ -2450,106 +3429,6 @@ function renderReport() {
         </div>`;
       }).join('')}
     </div>
-  </div>`;
-}
-
-function renderHall() {
-  const el = document.getElementById('hall-content');
-  if (!el) return;
-  const stats = getMemberStats();
-  const top3 = stats.slice(0,3);
-  const medals = ['🥇','🥈','🥉'];
-  const thisMonth = `${TODAY.getFullYear()}-${String(TODAY.getMonth()+1).padStart(2,'0')}`;
-  const thisMonthBungs = bungs.filter(b=>(b.date||'').startsWith(thisMonth)&&b.hostId);
-  const hostCount = {};
-  thisMonthBungs.forEach(b=>{hostCount[b.hostId]=(hostCount[b.hostId]||0)+1;});
-  const topHostId = Object.keys(hostCount).sort((a,b)=>hostCount[b]-hostCount[a])[0];
-  const topHost = topHostId ? members.find(x=>x.id===topHostId) : null;
-  // 앞뒤 7일 이내 가입 기념일 (연말·연초에 걸쳐도 잡히도록 작년/올해/내년 기념일 중 가장 가까운 날 기준)
-  const today0 = parseDateStr(todayStr());
-  const anniversaries = members.map(m=>{
-    if (!m.joinDate) return null;
-    const join = parseDateStr(m.joinDate);
-    const near = [-1,0,1].map(dy => new Date(today0.getFullYear()+dy, join.getMonth(), join.getDate()))
-      .sort((a,b) => Math.abs(a-today0) - Math.abs(b-today0))[0];
-    const years = near.getFullYear() - join.getFullYear();
-    if (years < 1 || Math.abs(Math.round((near-today0)/86400000)) > 7) return null;
-    return {...m, years};
-  }).filter(Boolean);
-  const sortedB=[...bungs].sort((a,b)=>(a.date||'').localeCompare(b.date||''));
-  const streakRanking = members.map(m=>{
-    let max=0,cur=0;
-    sortedB.forEach(b=>{if((b.attendees||[]).includes(m.id)){cur++;if(cur>max)max=cur;}else cur=0;});
-    return{...m,maxStreak:max};
-  }).filter(m=>m.maxStreak>0).sort((a,b)=>b.maxStreak-a.maxStreak).slice(0,5);
-  const hostRanking = members.map(m=>{
-    const hosted=bungs.filter(b=>b.hostId===m.id);
-    return{...m,hosted:hosted.length,jeongmoHosted:hosted.filter(b=>b.type==='정모').length};
-  }).filter(m=>m.hosted>0).sort((a,b)=>b.hosted-a.hosted).slice(0,5);
-  const monthMVPs=[];
-  for(let i=0;i<6;i++){
-    const d=new Date(TODAY.getFullYear(),TODAY.getMonth()-i,1);
-    const ym=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;
-    const mb=bungs.filter(b=>(b.date||'').startsWith(ym));if(mb.length===0)continue;
-    const ac={};mb.forEach(b=>(b.attendees||[]).forEach(id=>{ac[id]=(ac[id]||0)+1;}));
-    const topId=Object.keys(ac).sort((a,b)=>ac[b]-ac[a])[0];
-    const mvp=topId?members.find(x=>x.id===topId):null;
-    if(mvp)monthMVPs.push({ym:`${d.getFullYear()}년 ${d.getMonth()+1}월`,name:mvp.name,count:ac[topId],total:mb.length});
-  }
-  el.innerHTML = `
-  <div class="hall-card"><h3>👑 이달의 벙주 (${TODAY.getMonth()+1}월)</h3>
-    ${topHost?`<div style="display:flex;align-items:center;gap:16px;padding:8px 0">
-      ${topHost.photoURL?`<img src="${esc(topHost.photoURL)}" style="width:52px;height:52px;border-radius:50%;object-fit:cover">`:`<div style="width:52px;height:52px;border-radius:50%;background:linear-gradient(135deg,var(--warn-bg),var(--info-bg));display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:500">${esc([...topHost.name][0]||'')}</div>`}
-      <div><div style="font-size:18px;font-weight:500">${esc(topHost.name)}</div><div style="font-size:13px;color:var(--text2);margin-top:3px">이번 달 ${hostCount[topHostId]}회 벙주</div></div>
-      <div style="margin-left:auto;font-size:36px">👑</div></div>`:'<div style="font-size:13px;color:var(--text2);padding:8px 0">이번 달 벙주 기록 없음</div>'}
-  </div>
-  ${anniversaries.length>0?`<div class="hall-card"><h3>🎂 이번 주 가입 기념일</h3>
-    ${anniversaries.map(m=>`<div style="display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:0.5px solid var(--border)">
-      <span style="font-size:24px">🎉</span><div><strong>${esc(m.name)}</strong><span class="anniversary-badge">${m.years}주년</span>
-      <div style="font-size:12px;color:var(--text2)">가입일: ${formatDate(m.joinDate)}</div></div></div>`).join('')}
-  </div>`:''}
-  <div class="hall-card"><h3>🏆 역대 참여율 명예의 전당</h3>
-    ${bungs.length===0?'<div style="font-size:13px;color:var(--text2)">벙 데이터가 없습니다.</div>':
-    `<div style="display:flex;flex-direction:column;gap:10px">${top3.map((s,i)=>`
-      <div style="display:flex;align-items:center;gap:14px;background:var(--bg3);border-radius:var(--radius-lg);padding:12px 14px">
-        <div style="font-size:28px">${medals[i]}</div>
-        <div style="flex:1"><div style="font-weight:500">${esc(s.name)} <span style="font-size:11px;padding:2px 8px;border-radius:var(--radius);background:${s.grade.bg};color:${s.grade.color};font-weight:500">${s.grade.label}</span></div>
-        <div style="font-size:12px;color:var(--text2);margin-top:2px">${s.attended}회 / 전체 ${bungs.length}회</div>
-        <div style="background:var(--bg);border-radius:4px;height:5px;overflow:hidden;margin-top:6px"><div class="bar-fill" style="width:${s.rate}%;background:${s.grade.color};height:100%;border-radius:4px;animation-delay:${i*80}ms"></div></div></div>
-        <div style="font-size:22px;font-weight:500;color:${s.grade.color}">${s.rate}%</div>
-      </div>`).join('')}</div>`}
-  </div>
-  ${streakRanking.length>0?`<div class="hall-card"><h3>🔥 연속 참석 스트릭 랭킹</h3>
-    <div style="border:0.5px solid var(--border);border-radius:var(--radius-lg);overflow-x:auto">
-      <table style="min-width:380px"><thead><tr><th>순위</th><th>이름</th><th>최장 연속</th><th>그래프</th></tr></thead><tbody>
-      ${streakRanking.map((m,i)=>`<tr><td style="color:var(--text2)">${i+1}</td><td><strong>${esc(m.name)}</strong></td>
-        <td style="color:var(--warn);font-weight:500">${m.maxStreak}회</td>
-        <td style="min-width:80px"><div style="background:var(--bg3);border-radius:4px;height:7px;overflow:hidden"><div class="bar-fill" style="width:${Math.round(m.maxStreak/streakRanking[0].maxStreak*100)}%;background:var(--warn);height:100%;border-radius:4px;animation-delay:${i*60}ms"></div></div></td>
-      </tr>`).join('')}
-      </tbody></table></div></div>`:''}
-  ${hostRanking.length>0?`<div class="hall-card"><h3>🎙️ 벙주 랭킹</h3>
-    <div style="border:0.5px solid var(--border);border-radius:var(--radius-lg);overflow-x:auto">
-      <table style="min-width:340px"><thead><tr><th>순위</th><th>이름</th><th>전체</th><th>정모</th></tr></thead><tbody>
-      ${hostRanking.map((m,i)=>`<tr><td>${i===0?'👑':i===1?'🥈':i===2?'🥉':i+1}</td><td><strong>${esc(m.name)}</strong></td>
-        <td style="font-weight:500">${m.hosted}회</td><td style="color:var(--info)">${m.jeongmoHosted}회</td></tr>`).join('')}
-      </tbody></table></div></div>`:''}
-  ${monthMVPs.length>0?`<div class="hall-card"><h3>📅 월별 MVP 히스토리</h3>
-    <div style="display:flex;flex-direction:column;gap:8px">${monthMVPs.map(m=>`
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:0.5px solid var(--border)">
-        <div style="font-size:12px;color:var(--text2);min-width:80px">${m.ym}</div>
-        <div style="flex:1;padding:0 12px"><strong>${esc(m.name)}</strong></div>
-        <div style="font-size:12px;color:var(--text2)">${m.count}/${m.total}회</div>
-      </div>`).join('')}</div></div>`:''}
-  ${renderSeasonAwardsCard()}
-  <div class="hall-card"><h3>🏅 개인 업적 현황</h3>
-    ${members.length===0?'<div style="font-size:13px;color:var(--text2)">회원 데이터가 없습니다.</div>':
-    '<div style="display:flex;flex-direction:column;gap:4px">'+
-    members.map(m=>{const achvs=getAchievements(m);const unlocked=achvs.filter(a=>a.unlocked);if(unlocked.length===0)return '';
-      return `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:0.5px solid var(--border)">
-        <div style="font-size:13px;font-weight:500;min-width:60px">${esc(m.name)}</div>
-        <div style="display:flex;gap:5px;flex-wrap:wrap;flex:1">${achvs.map(a=>{const lh=a.hidden&&!a.unlocked;return `<span title="${lh?'???':a.label}" style="font-size:17px;${a.unlocked?'':'opacity:0.2;filter:grayscale(1)'}">${lh?'❓':a.icon}</span>`;}).join('')}</div>
-        <div style="font-size:11px;color:var(--text2)">${unlocked.length}/${achvs.length}</div></div>`;
-    }).join('')+'</div>'}
   </div>`;
 }
 
@@ -2728,19 +3607,22 @@ function renderMemberProfile(id) {
     </div>`;
   })()}
   <div class="profile-card">
-    <div style="font-size:13px;font-weight:500;margin-bottom:10px">업적 (${unlocked.length}/${achvs.length})</div>
-    <div style="display:flex;flex-wrap:wrap;gap:8px">
-      ${achvs.map(a=>{
+    <div style="font-size:13px;font-weight:500;margin-bottom:4px">업적 (${unlocked.length}/${achvs.length})</div>
+    ${ACHV_CATEGORIES.map(cat=>{
+      const list = achvs.filter(a=>a.cat===cat.id);
+      if (!list.length) return '';
+      return `<div style="font-size:11px;font-weight:500;color:var(--text2);margin:12px 0 6px">${cat.label} · ${list.filter(a=>a.unlocked).length}/${list.length}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px">${list.map(a=>{
         const isLockedHidden = a.hidden && !a.unlocked;
         const icon = isLockedHidden ? '❓' : a.icon;
         const label = isLockedHidden ? '???' : a.label;
         const desc = isLockedHidden ? '아직 발견되지 않은 히든 업적' : a.desc;
-        return `<div style="display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:var(--radius);background:${a.unlocked?'var(--warn-bg)':'var(--bg2)'};border:0.5px solid ${a.unlocked?'var(--warn-border)':'var(--border)'};${a.unlocked?'':'opacity:0.5'}">
+        return `<div style="display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:var(--radius);background:${a.unlocked?'var(--warn-bg)':'var(--bg2)'};border:0.5px solid ${a.unlocked?'var(--warn-border)':'var(--border)'};${a.unlocked?'':'opacity:0.55'}">
         <span style="font-size:18px">${icon}</span>
-        <div><div style="font-size:12px;font-weight:500;color:${a.unlocked?'var(--warn)':'var(--text2)'}">${label}</div><div style="font-size:11px;color:var(--text2)">${desc}</div></div>
+        <div><div style="font-size:12px;font-weight:500;color:${a.unlocked?'var(--warn)':'var(--text2)'}">${label}${a.progress?` <span style="font-weight:400;font-size:11px">${a.progress[0]}/${a.progress[1]}</span>`:''}</div><div style="font-size:11px;color:var(--text2)">${desc}</div></div>
       </div>`;
-      }).join('')}
-    </div>
+      }).join('')}</div>`;
+    }).join('')}
     ${achvs.some(a=>a.hidden)?`<div style="font-size:11px;color:var(--text2);margin-top:8px">❓ 히든 업적은 달성 전까지 조건이 공개되지 않습니다.</div>`:''}
   </div>
   <div class="profile-card">
@@ -3896,6 +4778,7 @@ window.deleteRollingMessage = async function(id, memberId) {
 };
 
 const UPDATES=[
+  {version:'v4.20.0',date:'2026.12.01',items:['🏆 KIKU 어워즈(연말 시상식) 추가 — 명예의 전당 맨 위에서 연도를 골라 "올해의 ~" 상을 확인. 1년 활동 기록으로 신인상·DJ·사진작가·올빼미·떡밥 제조기·주말 전사·퇴근 후 노래방상·번개맨·정모 지킴이·탐험가·컴백상·성장상·인싸상·케미상(짝꿍)·소통왕·칭호 수집가·업적 사냥꾼·꾸준상·불꽃상·벙주상·대상까지 자동으로 뽑음','"🎬 시상식 시작"을 누르면 전체 화면 시상식 모드 — 올해 결산(벙 횟수·연인원·새 식구·가장 뜨거웠던 달·올해의 성지·올해의 노래) 후 상마다 "두구두구" → 발표 → 꽃가루 순서로 하나씩 공개. 화면 터치·→·스페이스로 진행, ←로 이전, 전체 화면 버튼 지원 (빔프로젝터·TV 띄우기용)','"🎁 상 골고루 나누기"(기본 켜짐) — 한 사람이 상을 휩쓸지 않도록 대상 외에는 한 사람당 최대 2개까지, 넘치면 다음 순위에게 돌아감. 동점일 때는 참석 횟수 등으로 순위를 가려 공동 수상이 줄어들도록 함','🗳️ 회원 투표 인기상 — 분위기 메이커·보컬상·리액션 장인·무대 장인·천사상·인기상 (운영진이 부문 추가·수정, 투표 열기/닫기, 결과 공개 여부 설정). 결과는 시상식 모드에서 대상 직전에 발표','"📋 수상 결과"에서 전체 수상자를 한 번에 확인 (스포 방지로 이름을 눌러야 보임, "모두 공개" 가능)','통계 탭에 기간 선택 추가 — 최근 2개월 / 전체 기간 / 연도별 / 월별로 골라보고 ◀ ▶로 이전·다음 달(해) 넘기기. 기간별 최다 인원 벙·가장 많이 간 장소·인기 요일·벙주 왕 하이라이트, 연도를 고르면 월별 막대그래프(누르면 그 달로 이동), 아래 월별 리포트의 달을 눌러도 이동','명예의 전당에도 기간 선택 추가 — 지난 달·다른 달·연도별·역대 기록으로 벙주 왕·참석왕·참여율 TOP 3·연속 참석·벙주 랭킹·월별 MVP·이달의 칭호를 볼 수 있음 (기본은 이번 달, 이번 달에 아직 벙이 없으면 가장 최근 달). 월별 MVP를 누르면 그 달 기록으로 이동, 칭호 최다 수상자 표시','업적이 16개 → 53개로 대폭 추가 — 단계별 출석(10·30·50·100회)·연속 개근(3·5·10연속)·매달 출석(6·12개월)·정모/번개/주말/평일·벙주 단계·마당발/인싸/단짝/탐험가/단골집·새해 첫 벙/송년 벙/크리스마스·게시판/노래 추천·2·3주년, 새 히든 업적(벙 마라톤·하루 두 탕·개척자·단둘이 벙·완벽한 한 달·돌아온 탕아·노래방 출근러)','명예의 전당에 업적 랭킹(희귀한 업적부터 표시)과 📖 업적 도감 추가 — 업적마다 달성 인원과 희귀도(전설·영웅·희귀·일반), 눌러서 달성한 회원 보기. 프로필 업적은 분류별로 묶고 아직 못 딴 업적은 진행도(예: 23/30) 표시','12월·1월에는 대시보드에 KIKU 어워즈 바로가기 표시','통계·명예의 전당·업적·시상은 이미 진행된 벙만 계산 (미리 등록해둔 예정 벙의 참석자가 먼저 업적을 받던 문제 수정)']},
   {version:'v4.19.0',date:'2026.12.01',items:['이상형월드컵 이미지 링크가 엑스박스로 바뀌던 문제 대응 — 링크로 넣은 이미지는 이제 앱 저장소에 복사해서 보관하므로, 원본 사이트에서 사진이 지워지거나 주소가 바뀌어도 계속 보임. 이미 만들어둔 월드컵은 "수정" → "저장"을 한 번 누르면 아직 살아있는 링크 이미지가 모두 보관됨 (일부 사이트는 복사를 막아둬서 링크로만 저장되며, 이 경우 따로 안내)','이상형월드컵 수정 화면에서 라인업 옆 ✏️ 버튼으로 이름·사진·링크를 바로 바꿀 수 있음 — 더 이상 삭제 후 다시 추가할 필요 없고, 투표 기록(승수·우승 횟수)도 그대로 유지. 만들기 화면에서도 같은 방식으로 수정 가능','이미지가 깨진 라인업은 수정 화면에서 빨간색으로 표시되고 "깨진 것만 보기"로 모아볼 수 있음. 목록·플레이·랭킹 화면에서는 엑스박스 대신 "이미지를 불러올 수 없어요" 표시','이미지 링크를 추가할 때 열리지 않는 링크는 바로 알려줌, 다른 사이트에서 퍼가는 것을 막는 일부 사이트 이미지도 보이도록 개선','[버그 수정] 만들기 중 라인업을 삭제하고 임시저장 → 불러오기 후 새로 추가하면 라인업 id가 겹쳐 투표 기록이 엉뚱한 라인업에 쌓일 수 있던 문제 수정','[버그 수정] 수정 화면을 열어둔 사이에 다른 회원이 플레이한 투표 기록이 수정 저장 시 덮어써지던 문제 수정']},
   {version:'v4.18.1',date:'2026.11.30',items:['[버그 수정] 이미 프로필이 연결된 계정으로 로그인해도 "내 프로필 연결" 팝업이 뜨던 문제 수정 — 로그인 0.6초 뒤에 무조건 연결 여부를 확인해서, 휴대폰처럼 회원 명단이 늦게 도착하면 연결 안 된 계정으로 잘못 판단하고 빈 명단과 함께 팝업이 떴음. 이제 회원 명단을 실제로 받은 뒤에만 확인','연결 요청을 이미 보낸 상태면 팝업 대신 안내만 표시, 연결 팝업이 떠 있는 동안 운영진이 승인하면 팝업이 자동으로 닫힘, 명단을 불러오기 전에 "내 프로필 연결"을 누르면 잠시 후 다시 눌러달라고 안내']},
   {version:'v4.18.0',date:'2026.10.04',items:['화면 효과 추가 — 탭을 옮길 때 내용이 부드럽게 떠오르고, 팝업이 열리고 닫힐 때 자연스럽게 나타났다 사라지도록 변경','저장·삭제·복사 등을 하면 화면 아래에 잠깐 결과 알림(토스트)이 떴다 사라짐','앱을 처음 열 때 빈 화면 대신 🎤 로딩 화면 표시, 다크 모드도 첫 화면부터 바로 적용','오늘 있는 벙은 대시보드에 "오늘 · D-DAY"로 강조, 벙 목록에는 "오늘" 배지가 은은하게 깜빡임','참석자 태그가 추가될 때 톡 튀어나오는 효과, 통계·명예의 전당 막대그래프가 차오르는 효과, 카드에 마우스를 올리면 살짝 떠오르는 효과','다크/라이트 모드 전환 시 색이 부드럽게 바뀜, 버튼을 누르면 살짝 눌리는 느낌 추가, 저장 중인 버튼에는 로딩 표시','기기에서 "동작 줄이기"를 켜둔 경우에는 애니메이션이 자동으로 꺼짐']},
@@ -4018,6 +4901,14 @@ function popOverlayHistory() {
 window.addEventListener('popstate', () => {
   if (skipPopstate > 0) { skipPopstate--; return; }
   if (document.getElementById('app').style.display === 'none') return;
+  // 시상식 모드에서 뒤로가기 → 시상식만 닫기
+  if (document.getElementById('kk-ceremony')) {
+    const hadOverlayEntry = overlayHistory;
+    overlayHistory = false;
+    if (!hadOverlayEntry) { try { history.pushState({tab: currentTab}, '', '#' + currentTab); } catch(e) {} }
+    closeAwardsCeremony({fromHistory: true});
+    return;
+  }
   // 팝업이 떠 있을 때 뒤로가기 → 팝업만 닫고 탭은 그대로
   const backdrop = document.getElementById('modal-backdrop');
   const lightbox = document.getElementById('kiku-lightbox');
@@ -4740,6 +5631,14 @@ document.getElementById('modal-backdrop').addEventListener('click',function(e){i
 // Esc로 팝업/사진 닫기, 사진 보기에서는 ← → 로 넘기기
 document.addEventListener('keydown', e => {
   if (e.isComposing) return;
+  // 시상식 모드: → / 스페이스 / 엔터 = 다음(발표), ← = 이전, Esc = 닫기
+  if (document.getElementById('kk-ceremony')) {
+    if ((e.key === ' ' || e.key === 'Enter') && e.target.closest?.('#kk-ceremony button')) return; // 버튼 자체 클릭과 중복 방지
+    if (e.key === 'Escape') closeAwardsCeremony();
+    else if (['ArrowRight', ' ', 'Enter', 'PageDown'].includes(e.key)) { e.preventDefault(); ceremonyNext(); }
+    else if (['ArrowLeft', 'PageUp'].includes(e.key)) { e.preventDefault(); ceremonyPrev(); }
+    return;
+  }
   const lightbox = document.getElementById('kiku-lightbox');
   if (lightbox) {
     if (e.key === 'Escape') closeLightbox();
