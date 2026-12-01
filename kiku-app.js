@@ -1,6 +1,6 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut as fbSignOut } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, serverTimestamp, arrayUnion, arrayRemove } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { getStorage, ref, uploadBytes, getDownloadURL, deleteObject, listAll } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js';
 
 const firebaseConfig = {
@@ -1261,20 +1261,7 @@ window.addBung = async function() {
     memo: document.getElementById('b-memo').value.trim(),
     createdAt: serverTimestamp(),
   });
-  for (const id of attendees) {
-    const m = members.find(x => x.id === id);
-    if (m) {
-      // 부활 업적: 참석 등록 직전 유령 대상/경고 상태였다면 영구 플래그로 기록
-      const prevStatus = getMemberStatus(m, TODAY);
-      const wasGhostish = (prevStatus === 'ghost' || prevStatus === 'contacted');
-      const cur = m.lastAttend ? new Date(m.lastAttend) : null;
-      const d = new Date(date);
-      const updates = {};
-      if (!cur || d > cur) updates.lastAttend = date;
-      if (wasGhostish && !m.revivedFromGhost) updates.revivedFromGhost = true;
-      if (Object.keys(updates).length > 0) await updateDoc(doc(db, 'members', id), updates);
-    }
-  }
+  await applyAttendanceSideEffects(attendees, date);
   closeModal();
   toast(`"${name}" 벙을 추가했어요${attendees.length ? ` · 참석 ${attendees.length}명` : ''}`);
 };
@@ -1341,6 +1328,699 @@ async function recalcLastAttend() {
     if (Object.keys(updates).length > 0) await updateDoc(doc(db, 'members', m.id), updates);
   }
 }
+
+// ── 참석 처리 공통: 최근 참여일 갱신 + 유령에서 돌아온 회원 표시 ──
+async function applyAttendanceSideEffects(ids, date) {
+  for (const id of ids) {
+    const m = members.find(x => x.id === id);
+    if (!m) continue;
+    // 부활 업적: 참석 등록 직전 유령 대상/경고 상태였다면 영구 플래그로 기록
+    const prevStatus = getMemberStatus(m, TODAY);
+    const wasGhostish = (prevStatus === 'ghost' || prevStatus === 'contacted');
+    const cur = m.lastAttend ? new Date(m.lastAttend) : null;
+    const updates = {};
+    if (!cur || new Date(date) > cur) updates.lastAttend = date;
+    if (wasGhostish && !m.revivedFromGhost) updates.revivedFromGhost = true;
+    if (Object.keys(updates).length > 0) await updateDoc(doc(db, 'members', id), updates);
+  }
+}
+
+// ── 벙 가져오기 (카톡·소모임 글 붙여넣기 / 카톡 대화 내보내기 파일 / 스크린샷 글자 인식) ──
+// 글에서 날짜·시간·장소·벙주·참석자를 찾아 벙으로 등록한다. 이름은 회원 이름·별명으로 찾고,
+// 처음 보는 이름은 누구인지 골라주면 별명으로 저장해서 다음부터는 자동으로 알아본다.
+const IMPORT_STOPWORDS = new Set(['참석','참석자','참가','참가자','명단','신청','신청자','장소','위치','시간','일시','날짜','벙주','정모','번개','모임','모임장','운영진','멤버','회원','주제','공지','인원','대기','대기자','불참','취소','확정','마감','오늘','내일','모레','오전','오후','저녁','점심','노래방','코노','코인노래방','벙','님','명','투표','댓글','좋아요','공유','채팅','더보기','전체','가입','팔로우','kiku','키쿠','참석멤버','참여','참여자','멤버목록','함께해요','최근','방문','온라인','알림','메시지','사진','앨범','게시판','정모일정','모임정보','채팅방','나','본인','미정','추가','완료','예정','마감임박']
+  .map(s => s.toLowerCase()));
+const IMPORT_FIELD_RE = /(장소|위치|어디|시간|일시|날짜|주제|회비|준비물|공지|📍|📌|⏰|🕖|🕗|🕘|📅|🗓|💰)/;
+
+function stripDeco(s) {
+  return String(s || '').replace(/[\p{Extended_Pictographic}️‍⃣]/gu, '').replace(/[★☆♡♥♪♬✔✓☑▶▷►◀◁•·●○◆◇■□※♣♠]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function cleanNameToken(t) {
+  return stripDeco(t)
+    .replace(/^\s*\d{1,3}\s*[.)\]:\-]\s*/, '')   // "1. 유우리", "2) 김하늘"
+    .replace(/^\s*\d{1,2}\s+(?=\D)/, '')         // "1 유우리"
+    .replace(/^[-–—*+~>]+\s*/, '')
+    .replace(/[(\[（【<{][^)\]）】>}]*[)\]）】>}]/g, '')  // (벙주) [운영진]
+    .replace(/(님|씨)\s*$/, '')
+    .trim();
+}
+function editDistance(a, b) {
+  a = [...a]; b = [...b];
+  if (Math.abs(a.length - b.length) > 1) return 9;
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    dp[i][j] = Math.min(dp[i-1][j] + 1, dp[i][j-1] + 1, dp[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+  return dp[a.length][b.length];
+}
+function buildMemberIndex() {
+  const idx = new Map();
+  members.forEach(m => [m.name, ...memberAliases(m)].forEach(k => {
+    const kk = normName(stripDeco(k));
+    if (!kk) return;
+    if (!idx.has(kk)) idx.set(kk, new Set());
+    idx.get(kk).add(m);
+  }));
+  return idx;
+}
+// 이름 한 조각 → 회원. how: exact(정확히) / fuzzy(한 글자 차이) / partial(앞뒤에 글자가 붙음) / ambiguous(여러 명)
+function matchNameToken(tok, idx) {
+  const k = normName(tok);
+  if (!k) return null;
+  const ex = idx.get(k);
+  if (ex) return ex.size === 1 ? { member:[...ex][0], how:'exact' } : { candidates:[...ex], how:'ambiguous' };
+  const len = [...k].length;
+  if (len >= 3) {
+    const near = new Set();
+    idx.forEach((ms, key) => { const kl = [...key].length; if (kl >= 3 && Math.abs(kl - len) <= 1 && editDistance(key, k) <= 1) ms.forEach(m => near.add(m)); });
+    if (near.size === 1) return { member:[...near][0], how:'fuzzy' };
+    const inc = new Set();
+    idx.forEach((ms, key) => { const kl = [...key].length; if (kl >= 2 && k.includes(key) && len - kl <= 4) ms.forEach(m => inc.add(m)); });
+    if (inc.size === 1) return { member:[...inc][0], how:'partial' };
+  }
+  return null;
+}
+
+// 연도가 없는 날짜(12/5, 12월 5일)는 기준일과 가장 가까운 해로 (지난 2주 이내 날짜는 과거로 인정)
+function inferYear(mo, d, ref) {
+  const r = parseDateStr(toDateStr(ref));
+  const cands = [-1, 0, 1].map(dy => new Date(r.getFullYear() + dy, mo - 1, d)).filter(x => x.getMonth() === mo - 1);
+  const diff = x => Math.round((x - r) / 86400000);
+  const recent = cands.filter(x => diff(x) >= -14).sort((a, b) => diff(a) - diff(b))[0];
+  return recent || cands.sort((a, b) => Math.abs(diff(a)) - Math.abs(diff(b)))[0];
+}
+function validYmd(y, mo, d) { const x = new Date(y, mo - 1, d); return x.getFullYear() === y && x.getMonth() === mo - 1 && x.getDate() === d ? toDateStr(x) : null; }
+function parseImportDate(lines, ref) {
+  const keyLines = lines.filter(l => /(일시|날짜|📅|🗓|언제)/.test(l));
+  const ordered = [...keyLines, ...lines.slice(0, 3), ...lines];
+  for (const l of ordered) { const m = l.match(/(20\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/); if (m) { const v = validYmd(+m[1], +m[2], +m[3]); if (v) return v; } }
+  for (const l of ordered) { const m = l.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/); if (m && +m[1] >= 1 && +m[1] <= 12 && +m[2] >= 1 && +m[2] <= 31) { const x = inferYear(+m[1], +m[2], ref); if (x) return toDateStr(x); } }
+  // 12/5(토), 12.5 금 — 요일이 붙어 있거나, 날짜 줄·첫 줄에 있을 때만 (참석 "3/10명" 같은 숫자와 헷갈리지 않도록)
+  const dm = /(?:^|[^\d/.])(\d{1,2})\s*[/.]\s*(\d{1,2})(?!\s*[\d/.:명])\s*(\(?\s*[월화수목금토일]\s*(?:요일)?\s*\)?)?/;
+  for (const [i, l] of ordered.entries()) {
+    const m = l.match(dm);
+    if (!m) continue;
+    const trusted = !!m[3] || i < keyLines.length + 3;
+    if (trusted && +m[1] >= 1 && +m[1] <= 12 && +m[2] >= 1 && +m[2] <= 31) { const x = inferYear(+m[1], +m[2], ref); if (x) return toDateStr(x); }
+  }
+  for (const l of [...keyLines, ...lines.slice(0, 3)]) {
+    const r = parseDateStr(toDateStr(ref));
+    if (/오늘/.test(l)) return toDateStr(r);
+    if (/내일/.test(l)) { r.setDate(r.getDate() + 1); return toDateStr(r); }
+    if (/모레/.test(l)) { r.setDate(r.getDate() + 2); return toDateStr(r); }
+  }
+  return null;
+}
+// "오후 7시 30분", "19:30", "7시반" → {h, m}. 오전/오후가 없으면 1~9시는 저녁으로 봄
+function parseTimeText(s) {
+  const t = String(s || '');
+  const ampm = (ap, h) => {
+    if (/오후|저녁|밤|PM|pm/.test(ap || '') && h < 12) return h + 12;
+    if (/오전|새벽|아침|AM|am/.test(ap || '') && h === 12) return 0;
+    if (!ap && h >= 1 && h <= 9) return h + 12;
+    return h;
+  };
+  let m = t.match(/(오전|오후|저녁|밤|낮|새벽|아침|AM|PM|am|pm)?\s*(\d{1,2})\s*:\s*(\d{2})/);
+  if (m && +m[2] <= 24 && +m[3] < 60) return { h: ampm(m[1], +m[2]) % 24, m: +m[3] };
+  m = t.match(/(오전|오후|저녁|밤|낮|새벽|아침|AM|PM|am|pm)?\s*(\d{1,2})\s*시(?!간)\s*(반|(\d{1,2})\s*분)?/);
+  if (m && +m[2] <= 24) return { h: ampm(m[1], +m[2]) % 24, m: m[3] === '반' ? 30 : (m[4] ? +m[4] : 0) };
+  return null;
+}
+function formatTimeKo(t) { if (!t) return ''; const hh = t.h % 12 === 0 ? 12 : t.h % 12; return `${t.h < 12 ? '오전' : '오후'} ${hh}시${t.m ? ` ${t.m}분` : ''}`; }
+
+function knownPlaces() {
+  const seen = new Map();
+  bungs.forEach(b => { const v = (b.place || '').trim(); if (v && !seen.has(normPlace(v))) seen.set(normPlace(v), v); });
+  return [...seen.entries()];
+}
+
+// 글 하나(공지·명단·글자 인식 결과)를 벙 정보로 해석
+function parseBungText(text, opts = {}) {
+  const ref = opts.ref || TODAY;
+  const idx = opts.idx || buildMemberIndex();
+  const lines = String(text || '').replace(/\r/g, '').split('\n').map(l => l.trim()).filter(Boolean);
+  const date = parseImportDate(lines, ref);
+  const timeLine = lines.find(l => /(시간|일시|⏰|🕖|🕗|🕘)/.test(l));
+  const t = parseTimeText(timeLine) || parseTimeText(lines.filter(l => !/^\d+\s*[.)]/.test(l)).join(' '));
+  const type = /정모/.test(text) ? '정모' : '번개';
+  // 장소: "장소: ..." 줄, 없으면 예전에 갔던 장소 이름이 글에 들어 있는지
+  let place = '';
+  const pl = lines.find(l => /(장소|위치|📍|📌)/.test(l));
+  if (pl) place = stripDeco(pl.replace(/^.*?(장소|위치)\s*[:：]?\s*/, '')).replace(/^[:：\s-]+/, '').slice(0, 40);
+  if (!place) {
+    const nt = normPlace(text);
+    const hit = knownPlaces().filter(([k]) => k.length >= 2 && nt.includes(k)).sort((a, b) => b[0].length - a[0].length)[0];
+    if (hit) place = hit[1];
+  }
+  // 벙 이름: 첫 줄이 제목처럼 보이면 사용 (날짜·구분만 있는 제목이면 비워서 "12월 5일 번개"처럼 자동 이름)
+  let name = '';
+  const first = stripDeco(lines[0] || '').replace(/[\[\]【】<>]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (first && first.length <= 40 && /(벙|번개|정모|모임|노래|파티|송년|회식)/.test(first)) {
+    const rest = first.replace(/20\d{2}\s*[.\-/년]\s*\d{1,2}\s*[.\-/월]\s*\d{1,2}\s*일?/g, '').replace(/\d{1,2}\s*월\s*\d{1,2}\s*일/g, '')
+      .replace(/\d{1,2}\s*[/.]\s*\d{1,2}/g, '').replace(/\(?\s*[월화수목금토일]\s*(요일)?\s*\)?/g, '').replace(/(정모|번개|벙|공지|모집|참석자?|참가자?|명단|신청|오늘|내일|모레|이번\s*주|주말)/g, '').trim();
+    if (rest.replace(/[^\p{L}\p{N}]/gu, '').length >= 2) name = first;
+  }
+  const attendees = new Map(); // id → how
+  const unknown = [], excluded = [];
+  let hostId = null, section = 'in';
+  const pushUnknown = raw => {
+    const k = normName(raw);
+    if (!k || unknown.some(u => normName(u.raw) === k) || excluded.includes(raw)) return;
+    unknown.push({ raw, memberId:'', remember:true, candidates:[] });
+  };
+  lines.forEach(line => {
+    let c = cleanNameToken(line);
+    if (!c) return;
+    // "불참" 아래(또는 "불참: ○○")에 적힌 이름은 참석자에서 제외, "참석"이 다시 나오면 다시 포함
+    const head = c.match(/^(불참|미참|못\s*가요?|못\s*감|취소|대기|참석|참가|명단|신청|참여|확정)(자|인원|명단|멤버)?(?=$|[\s:：])\s*(자|인원|명단|멤버)?\s*[:：]?\s*/);
+    if (head) {
+      section = /^(불참|미참|못|취소|대기)/.test(head[1]) ? 'out' : 'in';
+      c = c.slice(head[0].length).trim();
+      if (!c) return;
+    }
+    // "유우리 모임장", "김하늘 운영진"처럼 이름 옆에 붙은 안내 단어는 떼고 봄
+    const kept = c.split(/\s+/).filter(w => !IMPORT_STOPWORDS.has(normName(w)));
+    if (kept.length && kept.length < c.split(/\s+/).length) c = kept.join(' ');
+    const hostM = line.match(/(벙주|호스트|방장|모임장)\s*[:：]\s*(.+)$/);
+    const isField = IMPORT_FIELD_RE.test(line) && !hostM;
+    const words = c.split(/[\s,，、/|·]+/).map(cleanNameToken).filter(Boolean);
+    const candidatesFromLine = [];
+    const whole = matchNameToken(c, idx);
+    if (whole?.member) candidatesFromLine.push({ m: whole.member, how: whole.how, raw: c });
+    else {
+      const parts = c.split(/[,，、/|·]+|\s{2,}/).map(cleanNameToken).filter(Boolean);
+      parts.forEach(p => {
+        const r = matchNameToken(p, idx);
+        if (r?.member) { candidatesFromLine.push({ m: r.member, how: r.how, raw: p }); return; }
+        p.split(/\s+/).map(cleanNameToken).filter(Boolean).forEach(w => {
+          const r2 = matchNameToken(w, idx);
+          if (r2?.member && !(isField && r2.how !== 'exact')) candidatesFromLine.push({ m: r2.member, how: r2.how, raw: w });
+          else if (r2?.how === 'ambiguous' && section === 'in' && !isField) unknown.push({ raw: w, memberId:'', remember:false, candidates: r2.candidates.map(x => x.id) });
+        });
+      });
+    }
+    if (hostM) { const h = candidatesFromLine[0]; if (h) hostId = h.m.id; }
+    if (section === 'out') { candidatesFromLine.forEach(x => excluded.push(x.m.name)); return; }
+    candidatesFromLine.forEach(x => { if (!attendees.has(x.m.id) || x.how === 'exact') attendees.set(x.m.id, x.how); });
+    // 회원으로 못 찾은 이름처럼 보이는 줄 (한 줄에 1~2단어, 숫자·안내 문구 아님)
+    if (!candidatesFromLine.length && !isField && section === 'in' && words.length <= 2 && !/\d{2,}|[:：?!]|https?/.test(c)) {
+      const cand = words.join(' ');
+      const k = normName(cand);
+      const len = [...k].length;
+      // 글자 인식 찌꺼기(자음만 있거나 기호가 섞인 것)는 이름 후보에서 제외
+      const hangul = (cand.match(/[가-힣]/g) || []).length, latin = (cand.match(/[A-Za-z]/g) || []).length;
+      const looksLikeName = !/[ㄱ-ㅎㅏ-ㅣ]/.test(cand) && /^[가-힣A-Za-z0-9 ._'-]+$/.test(cand) && (hangul >= 2 || latin >= 3);
+      if (looksLikeName && len >= 2 && len <= 12 && !IMPORT_STOPWORDS.has(k) && !words.some(w => IMPORT_STOPWORDS.has(normName(w)))
+        && normPlace(cand) !== normPlace(place)) pushUnknown(cand);
+    }
+  });
+  if (hostId && !attendees.has(hostId)) attendees.set(hostId, 'exact');
+  return { date, time: formatTimeKo(t), place, type, name, hostId, attendees, unknown, excluded: [...new Set(excluded)] };
+}
+
+// ── 카카오톡 "대화 내보내기" 파일 해석 (PC·안드로이드·아이폰·맥 형식) ──
+function parseKakaoExport(text) {
+  const lines = String(text || '').replace(/\r/g, '').split('\n');
+  const msgs = [];
+  let curDate = null;
+  const to24 = (ap, h) => { h = +h; if (/오후|PM/i.test(ap || '') && h < 12) h += 12; if (/오전|AM/i.test(ap || '') && h === 12) h = 0; return h; };
+  const push = (date, h, mi, sender, body) => msgs.push({ date, time: `${String(h).padStart(2,'0')}:${String(mi).padStart(2,'0')}`, sender: sender.trim(), text: body });
+  const reAndroid = /^(\d{4})년 (\d{1,2})월 (\d{1,2})일 (오전|오후) (\d{1,2}):(\d{2}), (.+?) : (.*)$/;
+  const reIos = /^(\d{4})\. ?(\d{1,2})\. ?(\d{1,2})\.? (오전|오후) (\d{1,2}):(\d{2}), (.+?) : (.*)$/;
+  const rePcHead = /^-{3,}\s*(\d{4})년 (\d{1,2})월 (\d{1,2})일/;
+  const rePcMsg = /^\[(.+?)\] \[(오전|오후) (\d{1,2}):(\d{2})\] (.*)$/;
+  const reCsv = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):\d{2},"((?:[^"]|"")*)","((?:[^"]|"")*)"?$/;
+  const reDayHead = /^(\d{4})년 (\d{1,2})월 (\d{1,2})일 [월화수목금토일]요일$/;
+  for (const raw of lines) {
+    let m;
+    if ((m = raw.match(reAndroid)) || (m = raw.match(reIos))) { curDate = validYmd(+m[1], +m[2], +m[3]); push(curDate, to24(m[4], m[5]), +m[6], m[7], m[8]); continue; }
+    if ((m = raw.match(rePcHead)) || (m = raw.match(reDayHead))) { curDate = validYmd(+m[1], +m[2], +m[3]); continue; }
+    if ((m = raw.match(rePcMsg)) && curDate) { push(curDate, to24(m[2], m[3]), +m[4], m[1], m[5]); continue; }
+    if ((m = raw.match(reCsv))) { curDate = validYmd(+m[1], +m[2], +m[3]); push(curDate, +m[4], +m[5], m[6].replace(/""/g, '"'), m[7].replace(/""/g, '"').replace(/"$/, '')); continue; }
+    if (msgs.length && raw.trim() && !/^(저장한 날짜|.+ 님과 카카오톡 대화$)/.test(raw)) msgs[msgs.length - 1].text += '\n' + raw.replace(/"$/, '');
+  }
+  return msgs.filter(x => x.date);
+}
+// 대화에서 벙 공지·참석 명단을 찾아 날짜별 후보로 묶기 (명단 이어쓰기면 가장 많이 채워진 마지막 명단 사용)
+function extractKakaoCandidates(msgs) {
+  const idx = buildMemberIndex();
+  const byDate = new Map();
+  msgs.forEach(msg => {
+    const t = msg.text;
+    if (t.split('\n').length < 3 || !/(벙|정모|번개|참석|명단|노래)/.test(t)) return;
+    const p = parseBungText(t, { ref: parseDateStr(msg.date), idx });
+    if (!p.date || p.attendees.size + p.unknown.length < 2) return;
+    const score = p.attendees.size * 10 + p.unknown.length;
+    const prev = byDate.get(p.date);
+    if (!prev || score >= prev.score) {
+      // 장소·시간·벙주는 앞선 공지에서 찾은 것도 이어받음
+      if (prev) { p.place ||= prev.place; p.time ||= prev.time; p.hostId ||= prev.hostId; p.name ||= prev.name; }
+      byDate.set(p.date, { ...p, score, source:`${msg.date} ${msg.time} · ${msg.sender}` });
+    } else { prev.place ||= p.place; prev.time ||= p.time; prev.hostId ||= p.hostId; }
+  });
+  return [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date));
+}
+
+// ── 스크린샷 글자 인식 (Tesseract.js, 처음 쓸 때만 불러옴) ──
+const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
+let _tessWorker = null, _ocrProgress = null;
+async function getOcrWorker(onProgress) {
+  _ocrProgress = onProgress || null;
+  if (!window.Tesseract) {
+    await new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = TESSERACT_URL; s.onload = res; s.onerror = () => rej(new Error('글자 인식 도구를 불러오지 못했어요. 인터넷 연결을 확인해주세요.'));
+      document.head.appendChild(s);
+    });
+  }
+  if (!_tessWorker) _tessWorker = await window.Tesseract.createWorker(['kor', 'eng'], 1, { logger: m => _ocrProgress && _ocrProgress(m) });
+  return _tessWorker;
+}
+// 어두운 화면(다크 모드) 스크린샷은 밝게 뒤집고, 흑백으로 바꿔서 인식률을 높임
+async function prepareOcrImage(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = bmp.width < 900 ? 2 : 1;
+  const c = document.createElement('canvas');
+  c.width = bmp.width * scale; c.height = bmp.height * scale;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  const img = ctx.getImageData(0, 0, c.width, c.height), d = img.data;
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i+1] + 0.114 * d[i+2];
+  const invert = sum / (d.length / 4) < 110;
+  for (let i = 0; i < d.length; i += 4) {
+    let g = 0.299 * d[i] + 0.587 * d[i+1] + 0.114 * d[i+2];
+    if (invert) g = 255 - g;
+    d[i] = d[i+1] = d[i+2] = g;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+// ── 가져오기 화면 ──
+let _imp = null; // {tab, candidates, cur, ocrText}
+window.openBungImport = function(tab) {
+  if (!isAdmin) return;
+  _imp = { tab: tab || 'paste', candidates: [], cur: null };
+  renderBungImport();
+};
+function importTabsHtml() {
+  const t = _imp.tab;
+  const tb = (id, label) => `<button class="btn btn-sm board-tab ${t===id?'active':''}" onclick="switchBungImportTab('${id}')">${label}</button>`;
+  return `<div class="flex" style="gap:6px;margin-bottom:12px;flex-wrap:wrap">${tb('paste','📋 글 붙여넣기')}${tb('kakao','💬 카톡 대화 파일')}${tb('shot','📷 스크린샷')}</div>`;
+}
+window.switchBungImportTab = function(tab) { _imp.tab = tab; _imp.candidates = []; _imp.cur = null; renderBungImport(); };
+function renderBungImport() {
+  const t = _imp.tab;
+  let body = '';
+  if (t === 'paste') {
+    body = `<div style="font-size:12px;color:var(--text2);line-height:1.7;margin-bottom:8px">카톡 공지·참석 명단을 길게 눌러 <b>복사</b>한 뒤 아래에 붙여넣어 주세요. 날짜·시간·장소·벙주·참석자를 알아서 찾아줘요.<br>소모임처럼 복사가 안 되는 앱은 <b>📷 스크린샷</b> 탭을 써보세요.</div>
+      <textarea id="imp-text" placeholder="[12/5(금) 번개 🎤]&#10;📍 장소: 홍대 코인노래방&#10;⏰ 시간: 오후 7시 30분&#10;👑 벙주: 유우리&#10;1. 유우리&#10;2. 김하늘" style="width:100%;min-height:170px;margin-bottom:10px">${esc(_imp.text||'')}</textarea>
+      <div class="flex" style="justify-content:flex-end;gap:8px"><button class="btn" onclick="closeModal()">닫기</button><button class="btn btn-primary" onclick="analyzeImportPaste()"><i class="ti ti-wand"></i> 분석하기</button></div>`;
+  } else if (t === 'kakao') {
+    body = `<div style="font-size:12px;color:var(--text2);line-height:1.7;margin-bottom:10px">
+        카톡 단톡방 대화를 파일로 내보내서 올리면, 그 안의 벙 공지·참석 명단을 날짜별로 찾아서 한꺼번에 등록할 수 있어요. (명단 이어쓰기를 했다면 가장 많이 채워진 마지막 명단을 사용)
+        <details style="margin-top:6px"><summary style="cursor:pointer;color:var(--text)">대화 파일 내보내는 방법</summary>
+          <div style="margin-top:6px">• <b>휴대폰</b>: 단톡방 → 오른쪽 위 ≡ → ⚙️ 설정 → <b>대화 내용 내보내기</b> → "텍스트만 보내기" → 내 파일/드라이브에 저장 (또는 나에게 메일로 보낸 뒤 첨부파일 저장)<br>• <b>PC</b>: 단톡방 → ≡ 메뉴 → <b>대화 내용 → 대화 내보내기</b> → .txt 저장<br>• 앱에 올린 파일은 이 기기 안에서만 읽고, 서버에 저장되지 않아요.</div>
+        </details></div>
+      <input type="file" id="imp-file" accept=".txt,.csv,text/plain,text/csv" style="width:100%;margin-bottom:10px">
+      <div class="flex" style="justify-content:flex-end;gap:8px"><button class="btn" onclick="closeModal()">닫기</button><button class="btn btn-primary" onclick="analyzeImportKakao()"><i class="ti ti-wand"></i> 분석하기</button></div>`;
+  } else {
+    body = `<div class="alert alert-info" style="margin-bottom:10px;font-size:12px;line-height:1.7"><i class="ti ti-bulb"></i><div><b>가장 정확한 방법: 휴대폰 기본 기능으로 글자 복사</b><br>
+        • <b>아이폰</b>: 소모임 참석자 화면 캡처 → 사진 앱에서 열기 → 오른쪽 아래 <b>텍스트 인식 버튼(▣)</b> → "모두 복사" → <b>📋 글 붙여넣기</b>탭에 붙여넣기<br>
+        • <b>갤럭시</b>: 캡처 → 갤러리에서 열기 → <b>T (텍스트 추출)</b> 버튼 → 모두 선택·복사 → 붙여넣기<br>
+        • 그 밖의 안드로이드: Google 렌즈로 캡처를 열고 "텍스트" → 복사</div></div>
+      <div style="font-size:12px;color:var(--text2);margin-bottom:8px">또는 여기서 바로 인식 — 캡처한 이미지를 골라주세요 (여러 장 가능, 처음 한 번은 인식 도구를 받느라 조금 걸려요)</div>
+      <input type="file" id="imp-shots" accept="image/*" multiple style="width:100%;margin-bottom:8px">
+      <div id="imp-ocr-status" style="font-size:12px;color:var(--text2);margin-bottom:10px;min-height:16px"></div>
+      <div class="flex" style="justify-content:flex-end;gap:8px"><button class="btn" onclick="closeModal()">닫기</button><button class="btn btn-primary" id="imp-ocr-btn" onclick="analyzeImportShots()"><i class="ti ti-scan"></i> 글자 인식하기</button></div>`;
+  }
+  openModal(`<div class="modal-title">📥 벙 가져오기</div>${importTabsHtml()}${body}`, 'lg');
+}
+
+function candidateFromParse(p, source) {
+  return {
+    date: p.date || todayStr(), dateFound: !!p.date, time: p.time, place: p.place, type: p.type, name: p.name, hostId: p.hostId,
+    attendees: [...p.attendees.entries()].map(([id, how]) => ({ id, how })), unknown: p.unknown, excluded: p.excluded, source,
+    selected: true,
+  };
+}
+function bungsOnDate(date) { return bungs.filter(b => b.date === date); }
+
+window.analyzeImportPaste = function() {
+  const text = document.getElementById('imp-text').value;
+  if (!text.trim()) { alert('붙여넣은 글이 없어요.'); return; }
+  _imp.text = text;
+  const p = parseBungText(text);
+  _imp.candidates = [candidateFromParse(p, '붙여넣기')];
+  _imp.cur = 0;
+  renderImportReview();
+};
+window.analyzeImportKakao = async function() {
+  const f = document.getElementById('imp-file').files[0];
+  if (!f) { alert('대화 파일을 골라주세요.'); return; }
+  const text = await f.text();
+  const msgs = parseKakaoExport(text);
+  if (!msgs.length) { alert('카카오톡 대화 내보내기 파일 형식이 아니에요. 내보낸 .txt(또는 .csv) 파일을 그대로 올려주세요.'); return; }
+  const list = extractKakaoCandidates(msgs).map(p => {
+    const c = candidateFromParse(p, p.source);
+    const existing = bungsOnDate(c.date);
+    const missing = existing.length ? c.attendees.filter(a => !existing.some(b => (b.attendees||[]).includes(a.id))) : c.attendees;
+    c.mergeInto = existing.length === 1 ? existing[0].id : '';
+    c.alreadyDone = existing.length > 0 && missing.length === 0;
+    c.future = c.date > todayStr();
+    c.selected = !c.alreadyDone && !c.future;
+    return c;
+  });
+  if (!list.length) { alert(`대화 ${msgs.length}개를 읽었지만 벙 명단을 찾지 못했어요. 날짜와 참석자 이름이 함께 적힌 공지·명단이 있어야 해요.`); return; }
+  _imp.candidates = list; _imp.cur = null; _imp.msgCount = msgs.length;
+  renderImportList();
+};
+window.analyzeImportShots = async function() {
+  const files = [...(document.getElementById('imp-shots').files || [])];
+  if (!files.length) { alert('캡처한 이미지를 골라주세요.'); return; }
+  const st = document.getElementById('imp-ocr-status'), btn = document.getElementById('imp-ocr-btn');
+  btn.disabled = true;
+  const texts = [];
+  try {
+    st.textContent = '글자 인식 도구를 준비하는 중... (처음 한 번은 몇 초 걸려요)';
+    const worker = await getOcrWorker(m => { if (m.status === 'recognizing text' && st.isConnected) st.textContent = `글자 읽는 중... ${Math.round((m.progress||0)*100)}%`; });
+    for (let i = 0; i < files.length; i++) {
+      if (st.isConnected) st.textContent = `${i+1}/${files.length}번째 이미지 읽는 중...`;
+      const canvas = await prepareOcrImage(files[i]);
+      const { data } = await worker.recognize(canvas);
+      texts.push(data.text || '');
+    }
+  } catch (e) {
+    if (st.isConnected) { st.textContent = '인식 실패: ' + (e.message || e); btn.disabled = false; }
+    return;
+  }
+  if (!document.getElementById('imp-ocr-status')) return; // 그 사이 창을 닫음
+  const text = texts.join('\n');
+  _imp.ocrText = text;
+  const p = parseBungText(text);
+  _imp.candidates = [candidateFromParse(p, '스크린샷')];
+  _imp.cur = 0;
+  renderImportReview();
+};
+
+function renderImportList() {
+  const list = _imp.candidates;
+  const row = (c, i) => {
+    const ex = bungsOnDate(c.date);
+    const names = c.attendees.map(a => members.find(m => m.id === a.id)?.name).filter(Boolean);
+    const tag = c.alreadyDone ? '<span class="badge badge-safe">이미 반영됨</span>' : c.future ? '<span class="badge badge-new">예정 벙</span>' : ex.length ? '<span class="badge badge-bungae">기존 벙에 합치기</span>' : '<span class="badge badge-jeongmo">새 벙</span>';
+    return `<div class="imp-row">
+      <input type="checkbox" ${c.selected?'checked':''} onchange="_imp.candidates[${i}].selected=this.checked;updateImportBulkBtn()" aria-label="선택">
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;font-weight:500">${formatDate(c.date)} ${esc(c.name || defaultBungName(c.date, c.type))} ${tag}</div>
+        <div style="font-size:11px;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${[c.place, c.time].filter(Boolean).map(esc).join(' · ')}${c.place||c.time?' · ':''}참석 ${names.length}명: ${names.map(esc).join(', ')}</div>
+        ${c.unknown.length?`<div style="font-size:11px;color:var(--warn)">모르는 이름 ${c.unknown.length}개: ${c.unknown.slice(0,5).map(u=>esc(u.raw)).join(', ')}${c.unknown.length>5?' …':''}</div>`:''}
+        <div style="font-size:10px;color:var(--text3)">${esc(c.source||'')}</div>
+      </div>
+      <button class="btn btn-sm" onclick="openImportReview(${i})">검토</button>
+    </div>`;
+  };
+  openModal(`<div class="modal-title">📥 벙 가져오기 · 카톡 대화</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:10px">대화 ${_imp.msgCount}개에서 벙 ${list.length}개를 찾았어요. 체크한 벙만 등록돼요. 모르는 이름이 있으면 <b>검토</b>를 눌러 누구인지 골라주세요 (바로 등록하면 모르는 이름은 빼고 등록).</div>
+    <div style="max-height:55vh;overflow-y:auto;margin-bottom:12px">${list.map(row).join('')}</div>
+    <div class="flex" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><button class="btn" onclick="switchBungImportTab('kakao')">← 다른 파일</button>
+      <div class="flex" style="gap:8px"><button class="btn" onclick="closeModal()">닫기</button><button class="btn btn-primary" id="imp-bulk-btn" onclick="saveImportBulk()"></button></div></div>`, 'lg');
+  updateImportBulkBtn();
+}
+window.updateImportBulkBtn = function() {
+  const b = document.getElementById('imp-bulk-btn');
+  if (!b) return;
+  const n = _imp.candidates.filter(c => c.selected).length;
+  b.textContent = `선택한 ${n}개 등록`;
+  b.disabled = n === 0;
+};
+window.openImportReview = function(i) { _imp.cur = i; renderImportReview(); };
+
+function renderImportReview() {
+  const c = _imp.candidates[_imp.cur];
+  const multi = _imp.candidates.length > 1 || _imp.tab === 'kakao';
+  const ex = bungsOnDate(c.date);
+  const memberOpts = sel => `<option value="">— 누구인지 고르기 (안 고르면 제외) —</option>${sortMembersByName(members).map(m => `<option value="${m.id}"${sel===m.id?' selected':''}>${esc(m.name)}</option>`).join('')}`;
+  const chips = c.attendees.map(a => {
+    const m = members.find(x => x.id === a.id);
+    if (!m) return '';
+    const unsure = a.how === 'fuzzy' || a.how === 'partial';
+    return `<span class="attendee-tag${unsure?' imp-unsure':''}" title="${unsure?'비슷한 이름으로 찾았어요. 맞는지 확인해주세요':''}">${esc(m.name)}${unsure?' ?':''}<span class="tag-x" onclick="impRemoveAttendee('${a.id}')" title="빼기">×</span></span>`;
+  }).join('');
+  const notInList = sortMembersByName(members.filter(m => !c.attendees.some(a => a.id === m.id)));
+  openModal(`<div class="modal-title">📥 벙 가져오기 · 확인</div>
+    ${!c.dateFound?`<div class="alert alert-warning" style="font-size:12px"><i class="ti ti-calendar-question"></i>글에서 날짜를 찾지 못해서 오늘로 넣었어요. 날짜를 확인해주세요.</div>`:''}
+    <div class="form-row"><div class="form-group"><label>날짜</label><input type="date" id="imp-date" value="${esc(c.date)}" onchange="impField('date',this.value)"></div>
+      <div class="form-group"><label>구분</label><select id="imp-type" onchange="impField('type',this.value)"><option value="번개"${c.type==='번개'?' selected':''}>번개</option><option value="정모"${c.type==='정모'?' selected':''}>정모</option></select></div></div>
+    <div class="form-row"><div class="form-group"><label>벙 이름</label><input type="text" id="imp-name" value="${esc(c.name)}" placeholder="${esc(defaultBungName(c.date, c.type))}" oninput="impField('name',this.value)"></div>
+      <div class="form-group"><label>장소</label><input type="text" id="imp-place" value="${esc(c.place)}" list="bung-place-list" oninput="impField('place',this.value)"></div></div>
+    <div class="form-row"><div class="form-group"><label>시간</label><input type="text" id="imp-time" value="${esc(c.time)}" list="bung-time-list" oninput="impField('time',this.value)"></div>
+      <div class="form-group"><label>벙주</label><select id="imp-host" onchange="impField('hostId',this.value)"><option value="">선택 안 함</option>${c.attendees.map(a => { const m = members.find(x => x.id === a.id); return m ? `<option value="${m.id}"${c.hostId===m.id?' selected':''}>${esc(m.name)}</option>` : ''; }).join('')}</select></div></div>
+    <div class="form-group"><label>찾은 참석자 (${c.attendees.length}명)</label>
+      <div class="tag-area">${chips || '<span class="tag-empty">찾은 회원이 없어요</span>'}</div>
+      <select onchange="if(this.value){impAddAttendee(this.value)}" style="margin-top:4px"><option value="">+ 빠진 회원 추가</option>${notInList.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select>
+      ${c.attendees.some(a => a.how === 'fuzzy' || a.how === 'partial') ? '<div class="settle-hint">물음표(?)가 붙은 이름은 글자가 조금 달라서 비슷한 회원으로 찾은 거예요. 아니면 ×로 빼주세요.</div>' : ''}
+    </div>
+    ${c.unknown.length ? `<div class="form-group"><label>모르는 이름 ${c.unknown.length}개 — 누구인지 골라주세요</label>
+      ${c.unknown.map((u, i) => `<div class="imp-unknown">
+        <span class="imp-raw">${esc(u.raw)}</span>
+        <select onchange="impMapUnknown(${i},this.value)">${u.candidates.length ? `<option value="">— 동명이인: 누구? —</option>${u.candidates.map(id => { const m = members.find(x => x.id === id); return m ? `<option value="${m.id}"${u.memberId===m.id?' selected':''}>${esc(m.name)}</option>` : ''; }).join('')}` : memberOpts(u.memberId)}</select>
+        ${u.candidates.length ? '' : `<label class="imp-remember"><input type="checkbox" ${u.remember?'checked':''} onchange="_imp.candidates[_imp.cur].unknown[${i}].remember=this.checked"> 별명으로 기억</label>`}
+      </div>`).join('')}
+      <div class="settle-hint">"별명으로 기억"을 켜두면 다음부터 이 이름을 자동으로 알아봐요. 회원 이름이 아닌 글자(안내 문구 등)는 그냥 두면 빠져요.</div></div>` : ''}
+    ${c.excluded.length ? `<div class="settle-hint" style="margin:-4px 0 10px">불참으로 적힌 ${c.excluded.length}명은 뺐어요: ${c.excluded.map(esc).join(', ')}</div>` : ''}
+    ${ex.length ? `<div class="form-group"><label>이 날짜에 이미 벙이 있어요</label>
+      <select onchange="impField('mergeInto',this.value)"><option value="">새 벙으로 따로 추가</option>${ex.map(b => `<option value="${b.id}"${c.mergeInto===b.id?' selected':''}>"${esc(b.name)}"에 참석자 합치기 (지금 ${(b.attendees||[]).length}명)</option>`).join('')}</select></div>` : ''}
+    ${bungDatalistsHTML()}
+    <div class="flex" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <button class="btn" onclick="${multi ? 'renderImportList()' : `switchBungImportTab('${_imp.tab}')`}">← ${multi ? '목록으로' : '다시 입력'}</button>
+      <div class="flex" style="gap:8px"><button class="btn" onclick="closeModal()">닫기</button><button class="btn btn-primary" onclick="saveImportCurrent()">${ex.length && c.mergeInto ? '참석자 합치기' : '벙 등록'}</button></div>
+    </div>`, 'lg');
+}
+window.impField = function(k, v) {
+  const c = _imp.candidates[_imp.cur];
+  c[k] = v;
+  if (k === 'date') { c.dateFound = true; const ex = bungsOnDate(v); c.mergeInto = ex.length === 1 ? ex[0].id : ''; renderImportReview(); }
+  if (k === 'mergeInto') renderImportReview();
+};
+window.impRemoveAttendee = function(id) {
+  const c = _imp.candidates[_imp.cur];
+  c.attendees = c.attendees.filter(a => a.id !== id);
+  if (c.hostId === id) c.hostId = null;
+  renderImportReview();
+};
+window.impAddAttendee = function(id) {
+  const c = _imp.candidates[_imp.cur];
+  if (!c.attendees.some(a => a.id === id)) c.attendees.push({ id, how:'manual' });
+  renderImportReview();
+};
+window.impMapUnknown = function(i, id) {
+  const c = _imp.candidates[_imp.cur];
+  c.unknown[i].memberId = id;
+};
+
+async function addAliasToMember(id, raw) {
+  const m = members.find(x => x.id === id);
+  const alias = cleanNameToken(raw);
+  if (!m || !alias) return;
+  const k = normName(alias);
+  if (memberKeys(m).includes(k) || members.some(o => o.id !== id && memberKeys(o).includes(k))) return; // 다른 회원과 겹치면 저장 안 함
+  const list = memberAliases(m);
+  if (list.length >= 10) return;
+  await updateDoc(doc(db, 'members', id), { aliases: [...list, alias] });
+}
+// 후보 하나 저장 (새 벙 추가 또는 기존 벙에 참석자 합치기)
+async function saveImportCandidate(c) {
+  for (const u of c.unknown) if (u.memberId && u.remember && !u.candidates.length) await addAliasToMember(u.memberId, u.raw);
+  const ids = [...new Set([...c.attendees.map(a => a.id), ...c.unknown.filter(u => u.memberId).map(u => u.memberId)])].filter(id => members.some(m => m.id === id));
+  const hostId = c.hostId && ids.includes(c.hostId) ? c.hostId : null;
+  const target = c.mergeInto ? bungs.find(b => b.id === c.mergeInto) : null;
+  if (target) {
+    const merged = [...new Set([...(target.attendees||[]), ...ids])];
+    const updates = { attendees: merged };
+    if (!target.place && c.place) updates.place = c.place;
+    if (!target.time && c.time) updates.time = c.time;
+    if (!target.hostId && hostId) updates.hostId = hostId;
+    await updateDoc(doc(db, 'bungs', target.id), updates);
+    await applyAttendanceSideEffects(ids, target.date);
+    return { merged:true, name:target.name, count:merged.length - (target.attendees||[]).length };
+  }
+  const name = (c.name || '').trim() || defaultBungName(c.date, c.type);
+  await addDoc(collection(db, 'bungs'), {
+    numId: nextBungId++, date: c.date, name, attendees: ids, type: c.type,
+    place: (c.place||'').trim(), time: (c.time||'').trim(), topic: '', hostId, memo: '', createdAt: serverTimestamp(),
+  });
+  await applyAttendanceSideEffects(ids, c.date);
+  return { merged:false, name, count:ids.length };
+}
+window.saveImportCurrent = async function() {
+  const c = _imp.candidates[_imp.cur];
+  if (!c.date) { alert('날짜를 입력해주세요.'); return; }
+  const total = c.attendees.length + c.unknown.filter(u => u.memberId).length;
+  if (!total && !confirm('참석자가 한 명도 없어요. 그래도 등록할까요?')) return;
+  try {
+    const r = await saveImportCandidate(c);
+    toast(r.merged ? `"${r.name}"에 ${r.count}명을 더했어요` : `"${r.name}" 벙을 등록했어요 · 참석 ${r.count}명`);
+    if (_imp.candidates.length > 1) {
+      _imp.candidates.splice(_imp.cur, 1);
+      _imp.cur = null;
+      renderImportList();
+    } else closeModal();
+  } catch (e) { alert('저장 중 오류가 발생했어요: ' + e.message); }
+};
+window.saveImportBulk = async function() {
+  const sel = _imp.candidates.filter(c => c.selected);
+  if (!sel.length) return;
+  const btn = document.getElementById('imp-bulk-btn');
+  btn.disabled = true;
+  let added = 0, merged = 0;
+  try {
+    for (let i = 0; i < sel.length; i++) {
+      btn.textContent = `등록 중... (${i+1}/${sel.length})`;
+      const r = await saveImportCandidate(sel[i]);
+      r.merged ? merged++ : added++;
+    }
+    closeModal();
+    toast(`새 벙 ${added}개 등록${merged ? ` · 기존 벙 ${merged}개에 참석자 합침` : ''}`);
+  } catch (e) { alert('저장 중 오류가 발생했어요: ' + e.message); btn.disabled = false; updateImportBulkBtn(); }
+};
+
+// ── 갈게요(참석 예정) + 출석 코드 ─────────────────────────────────────
+// 예정된 벙에 회원이 직접 "갈게요"를 누르고, 벙 당일엔 벙주·운영진이 띄운 4자리 코드를 입력해서 스스로 출석 체크.
+// bungs/{id}.rsvp: [회원 id], bungs/{id}.checkin: {open, code, by}
+function canManageBung(b) { const me = getMyMember(); return isAdmin || (!!me && b.hostId === me.id); }
+function rsvpNames(b) { return (b.rsvp||[]).map(id => members.find(m => m.id === id)?.name).filter(Boolean); }
+function needLinkedMember(action) {
+  if (!currentUser) { requireLogin(`"${action}"는 로그인 후 이용할 수 있어요.`); return null; }
+  const me = getMyMember();
+  if (!me) { if (confirm(`"${action}"를 누르려면 먼저 내 프로필을 연결해야 해요. 지금 연결할까요?`)) openLinkProfileModal(); return null; }
+  return me;
+}
+
+// 벙 카드·대시보드에 붙는 갈게요/출석 영역
+function bungActionsHtml(b, opts = {}) {
+  const today = todayStr();
+  const me = getMyMember();
+  const upcoming = b.date >= today;
+  const isToday = b.date === today;
+  const going = (b.rsvp||[]);
+  const names = rsvpNames(b);
+  const iGo = !!me && going.includes(me.id);
+  const attended = !!me && (b.attendees||[]).includes(me.id);
+  const notApplied = going.filter(id => !(b.attendees||[]).includes(id) && members.some(m => m.id === id));
+  const open = !!b.checkin?.open && isToday;
+  const parts = [];
+  if (upcoming || names.length) {
+    parts.push(`<span class="rsvp-names" title="${esc(names.join(', '))}">🙋 갈게요 <b>${names.length}</b>명${names.length ? `: ${names.slice(0, opts.compact ? 4 : 12).map(esc).join(', ')}${names.length > (opts.compact ? 4 : 12) ? ' …' : ''}` : ''}</span>`);
+  }
+  if (upcoming && currentUser) {
+    parts.push(attended ? `<span class="badge badge-safe">✅ 출석 완료</span>`
+      : `<button class="btn btn-sm ${iGo ? '' : 'btn-primary'}" onclick="toggleRsvp('${b.id}')">${iGo ? '갈게요 취소' : '🙋 갈게요'}</button>`);
+  }
+  if (open && currentUser && !attended) parts.push(`<button class="btn btn-sm btn-primary rsvp-pulse" onclick="openCheckinPrompt('${b.id}')">✅ 출석 체크</button>`);
+  if (isToday && canManageBung(b)) parts.push(`<button class="btn btn-sm" onclick="openCheckinCode('${b.id}')">🔑 ${open ? '출석 코드 보기' : '출석 코드 열기'}</button>`);
+  if (isAdmin && !opts.hero && notApplied.length && (b.date <= today)) parts.push(`<button class="btn btn-sm" onclick="applyRsvpToAttendees('${b.id}')" title="갈게요를 누른 회원을 참석자로 넣기">갈게요 ${notApplied.length}명 → 참석자로</button>`);
+  if (!parts.length) return '';
+  return `<div class="bung-actions${opts.hero ? ' hero' : ''}" onclick="event.stopPropagation()">${parts.join('')}</div>`;
+}
+
+window.toggleRsvp = async function(id) {
+  const me = needLinkedMember('갈게요');
+  if (!me) return;
+  const b = bungs.find(x => x.id === id);
+  if (!b) return;
+  const going = (b.rsvp||[]).includes(me.id);
+  try {
+    await updateDoc(doc(db, 'bungs', id), { rsvp: going ? arrayRemove(me.id) : arrayUnion(me.id) });
+    toast(going ? '갈게요를 취소했어요' : `"${b.name}" 갈게요! 🙋`, going ? 'info' : 'success');
+  } catch (e) { alert('저장하지 못했어요: ' + e.message); }
+};
+
+window.applyRsvpToAttendees = async function(id) {
+  const b = bungs.find(x => x.id === id);
+  if (!b || !isAdmin) return;
+  const add = (b.rsvp||[]).filter(x => !(b.attendees||[]).includes(x) && members.some(m => m.id === x));
+  if (!add.length) return;
+  const names = add.map(x => members.find(m => m.id === x).name);
+  if (!confirm(`갈게요를 누른 ${add.length}명을 "${b.name}" 참석자로 넣을까요?\n${names.join(', ')}\n\n(실제로 안 온 사람은 나중에 수정에서 빼주세요)`)) return;
+  await updateDoc(doc(db, 'bungs', id), { attendees: arrayUnion(...add) });
+  await applyAttendanceSideEffects(add, b.date);
+  toast(`참석자 ${add.length}명을 넣었어요`);
+};
+
+// 출석 코드 (벙주·운영진)
+window.openCheckinCode = async function(id) {
+  const b = bungs.find(x => x.id === id);
+  if (!b || !canManageBung(b)) return;
+  if (b.date !== todayStr()) { alert('출석 코드는 벙 당일에만 열 수 있어요.'); return; }
+  if (!b.checkin?.open) {
+    const code = String(Math.floor(1000 + Math.random() * 9000));
+    try { await updateDoc(doc(db, 'bungs', id), { checkin: { open:true, code, by:currentUser.uid } }); }
+    catch (e) { alert('출석 코드를 열지 못했어요: ' + e.message); return; }
+    b.checkin = { open:true, code, by:currentUser.uid };
+  }
+  renderCheckinCodeModal(id);
+};
+function renderCheckinCodeModal(id) {
+  const b = bungs.find(x => x.id === id);
+  if (!b) return;
+  const names = (b.attendees||[]).map(x => members.find(m => m.id === x)?.name).filter(Boolean);
+  openModal(`<div class="modal-title" id="checkin-code-modal" data-bung="${b.id}">🔑 출석 코드 · ${esc(b.name)}</div>
+    <div style="text-align:center;margin:6px 0 14px">
+      <div style="font-size:12px;color:var(--text2)">회원들이 앱에서 <b>✅ 출석 체크</b>를 누르고 이 숫자를 입력하면 출석돼요</div>
+      <div class="checkin-code">${b.checkin?.open ? esc(b.checkin.code) : '----'}</div>
+      <div style="font-size:11px;color:var(--text3)">오늘(${formatDate(b.date)})만 쓸 수 있어요</div>
+    </div>
+    <div style="font-size:13px;font-weight:500;margin-bottom:6px">지금까지 출석 ${names.length}명</div>
+    <div class="tag-area" style="margin-bottom:14px">${names.map(n => `<span class="attendee-tag">${esc(n)}</span>`).join('') || '<span class="tag-empty">아직 없어요</span>'}</div>
+    <div class="flex" style="justify-content:flex-end;gap:8px">
+      ${b.checkin?.open ? `<button class="btn btn-danger" onclick="closeCheckin('${b.id}')">코드 닫기</button>` : ''}
+      <button class="btn" onclick="closeModal()">닫기</button>
+    </div>`);
+}
+// 코드 창이 떠 있는 동안 누가 출석하면 명단 갱신 (renderAll에서 호출)
+function refreshCheckinCodeModal() {
+  const el = document.getElementById('checkin-code-modal');
+  if (el && document.getElementById('modal-backdrop').classList.contains('open')) renderCheckinCodeModal(el.dataset.bung);
+}
+window.closeCheckin = async function(id) {
+  const b = bungs.find(x => x.id === id);
+  if (!b || !canManageBung(b)) return;
+  await updateDoc(doc(db, 'bungs', id), { checkin: { open:false, code:'', by:currentUser.uid } });
+  closeModal();
+  toast('출석 체크를 마감했어요', 'info');
+};
+
+// 회원: 코드 입력
+window.openCheckinPrompt = function(id) {
+  const me = needLinkedMember('출석 체크');
+  if (!me) return;
+  const b = bungs.find(x => x.id === id);
+  if (!b) return;
+  openModal(`<div class="modal-title">✅ 출석 체크 · ${esc(b.name)}</div>
+    <div style="font-size:13px;color:var(--text2);margin-bottom:12px">벙주·운영진이 알려준 4자리 숫자를 입력해주세요.</div>
+    <input type="text" id="checkin-input" inputmode="numeric" maxlength="4" autocomplete="one-time-code" placeholder="0000" class="checkin-input" onkeydown="if(event.key==='Enter')submitCheckin('${b.id}')" autofocus>
+    <div id="checkin-msg" class="picker-msg" style="margin-top:8px"></div>
+    <div class="flex" style="justify-content:flex-end;gap:8px;margin-top:12px"><button class="btn" onclick="closeModal()">취소</button><button class="btn btn-primary" onclick="submitCheckin('${b.id}')">출석하기</button></div>`);
+  setTimeout(() => document.getElementById('checkin-input')?.focus(), 50);
+};
+window.submitCheckin = async function(id) {
+  const me = getMyMember();
+  const b = bungs.find(x => x.id === id);
+  const input = document.getElementById('checkin-input');
+  const msg = document.getElementById('checkin-msg');
+  if (!me || !b || !input) return;
+  const code = input.value.replace(/\D/g, '');
+  if (!b.checkin?.open || b.date !== todayStr()) { msg.textContent = '출석 체크가 열려 있지 않아요.'; return; }
+  if (code !== b.checkin.code) { msg.textContent = '코드가 맞지 않아요. 다시 확인해주세요.'; input.select(); return; }
+  try {
+    await updateDoc(doc(db, 'bungs', id), { attendees: arrayUnion(me.id), rsvp: arrayUnion(me.id) });
+    await applyAttendanceSideEffects([me.id], b.date);
+    closeModal();
+    toast(`출석 완료! 오늘도 즐거운 KIKU 🎤`);
+  } catch (e) { msg.textContent = '저장하지 못했어요: ' + e.message; }
+};
 
 // ── 갤러리 ────────────────────────────────────────────────────────
 let galleryFiles = [];
@@ -1925,6 +2605,7 @@ function renderAll() {
   // 따로 그려지는 탭은 지금 보고 있을 때만 갱신 (다른 운영진이 수정한 내용이 바로 반영되도록)
   if (currentTab === 'calendar') renderCalendar();
   if (currentTab === 'profile' && !selectedMemberId) renderProfileList();
+  refreshCheckinCodeModal();
 }
 
 function renderDashboard() {
@@ -1970,6 +2651,7 @@ function renderDashboard() {
               ${host?`<span style="font-size:12px;color:var(--text2);display:flex;align-items:center;gap:5px"><i class="ti ti-crown" style="font-size:14px;color:var(--warn)"></i>${esc(host.name)}</span>`:''}
               ${(nextBung.attendees||[]).length?`<span style="font-size:12px;color:var(--text2);display:flex;align-items:center;gap:5px"><i class="ti ti-users" style="font-size:14px;color:var(--purple)"></i>${(nextBung.attendees||[]).length}명</span>`:''}
             </div>
+            ${bungActionsHtml(nextBung, { hero:true, compact:true })}
           </div>
           <div style="text-align:center;flex-shrink:0">
             ${daysLeft===0
@@ -2393,6 +3075,7 @@ function renderBungs() {
         <span><i class="ti ti-users" style="font-size:13px"></i> ${names.map(esc).join(', ')||'없음'} (${names.length}명)</span>
       </div>
       ${b.memo?`<div class="memo-text" style="margin-top:6px">📝 ${esc(b.memo)}</div>`:''}
+      ${bungActionsHtml(b)}
     </div>`;
   }).join('');
 }
