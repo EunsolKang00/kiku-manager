@@ -232,6 +232,7 @@ window.signOut = async function() {
   if (!confirm('로그아웃 하시겠습니까?')) return;
   unsubscribers.forEach(u => u());
   unsubscribers = [];
+  hideAccessGate();
   await fbSignOut(auth);
 };
 
@@ -269,6 +270,7 @@ onAuthStateChanged(auth, async user => {
     currentUser = null;
     isAdmin = false;
     membersLoaded = false;
+    hideAccessGate();
     profileLinkCheckPending = false;
     document.getElementById('login-screen').style.display = 'flex';
     document.getElementById('app').style.display = 'none';
@@ -294,17 +296,23 @@ async function loadData() {
   setSyncStatus('loading', '데이터 불러오는 중...');
   membersLoaded = false;
   // 실시간 연결이 끊기거나 권한 오류가 나면 상단 상태 표시줄에 알려줌 (예전에는 조용히 멈춤)
-  const onSnapError = e => setSyncStatus('disconnected', '연결 오류: ' + (e?.message || e) + ' — 새로고침해주세요');
+  const onSnapError = e => {
+    // 회원 전용 보호가 켜져 있고 아직 연결 안 된 계정이면 연결 요청 화면으로
+    if (handleAccessDenied(e)) return;
+    setSyncStatus('disconnected', '연결 오류: ' + (e?.message || e) + ' — 새로고침해주세요');
+  };
   try {
     const memberUnsub = onSnapshot(collection(db, 'members'), snap => {
       members = snap.docs.map(d => ({id: d.id, ...d.data()}));
       // 오프라인일 때 오는 "빈 캐시" 결과는 실제 명단으로 보지 않음
       if (!(snap.metadata?.fromCache && snap.empty)) membersLoaded = true;
+      membersFromServer = !snap.metadata?.fromCache;
       nextMemberId = members.length > 0 ? Math.max(...members.map(m => parseInt(m.numId)||0)) + 1 : 1;
       refreshAdminStatus();
       renderAll();
       checkAndFinalizeSeasonAwards();
       onMembersUpdatedForProfileLink();
+      scheduleAclSync();
     }, onSnapError);
     const bungUnsub = onSnapshot(query(collection(db, 'bungs'), orderBy('date', 'desc')), snap => {
       bungs = snap.docs.map(d => ({id: d.id, ...d.data()}));
@@ -1113,6 +1121,158 @@ window.unlinkProfile = async function(id) {
   const m = members.find(x => x.id === id);
   if (!m || !confirm(`"${m.name}" 회원의 계정 연결을 해제할까요?`)) return;
   await updateDoc(doc(db, 'members', id), {linkedUid: null});
+};
+
+
+// ── 회원 전용 보호 ───────────────────────────────────────────────────
+// Firestore 규칙(firestore.rules)이 accessControl/main의 회원 목록으로 접근을 막는다.
+// 이 목록은 운영진이 앱을 열 때(회원 명단을 서버에서 받은 뒤) 자동으로 맞춘다.
+// 연결 안 된 사람은 accessControl/directory에서 이름을 골라 연결 요청만 할 수 있다.
+let membersFromServer = false;
+let _aclSyncTimer = null, _aclLastKey = '', _aclShrinkBlocked = null;
+function scheduleAclSync() { clearTimeout(_aclSyncTimer); _aclSyncTimer = setTimeout(() => syncAccessControl(), 1500); }
+function computeAcl() {
+  const memberUids = new Set(members.map(m => m.linkedUid).filter(Boolean));
+  const adminUids = new Set(members.filter(m => m.linkedUid && (m.role === 'admin' || m.role === 'host')).map(m => m.linkedUid));
+  if (currentUser && ADMIN_EMAILS.includes(currentUser.email)) { memberUids.add(currentUser.uid); adminUids.add(currentUser.uid); }
+  const directory = sortMembersByName(members.filter(m => !m.linkedUid)).map(m => ({ id:m.id, name:m.name || '', pendingUid:m.linkPendingUid || null }));
+  return { memberUids:[...memberUids].sort(), adminUids:[...adminUids].sort(), directory };
+}
+async function syncAccessControl(opts = {}) {
+  // 명단을 서버에서 제대로 받은 운영진만 (오프라인 캐시·빈 명단으로 목록을 덮어쓰면 회원들이 잠길 수 있음)
+  if (!isAdmin || !currentUser || !membersLoaded || !membersFromServer || !members.length) return { skipped:'not-ready' };
+  const acl = computeAcl();
+  const key = JSON.stringify(acl);
+  if (!opts.force && key === _aclLastKey) return { ok:true, cached:true, ...acl };
+  try {
+    const cur = await getDoc(doc(db, 'accessControl', 'main'));
+    const curD = cur.exists() ? cur.data() : null;
+    // 안전장치: 한꺼번에 여러 명이 빠지면 자동으로는 반영하지 않고 운영진에게 확인받음
+    if (curD && Array.isArray(curD.memberUids) && !opts.allowShrink) {
+      const removed = curD.memberUids.filter(u => !acl.memberUids.includes(u));
+      if (removed.length > Math.max(3, curD.memberUids.length * 0.3)) { _aclShrinkBlocked = removed.length; return { skipped:'shrink', removed:removed.length }; }
+    }
+    _aclShrinkBlocked = null;
+    const same = (a, b) => JSON.stringify([...(a||[])].sort()) === JSON.stringify(b);
+    if (!curD || !same(curD.memberUids, acl.memberUids) || !same(curD.adminUids, acl.adminUids))
+      await setDoc(doc(db, 'accessControl', 'main'), { memberUids:acl.memberUids, adminUids:acl.adminUids, updatedAt:serverTimestamp() });
+    const dir = await getDoc(doc(db, 'accessControl', 'directory'));
+    if (!dir.exists() || JSON.stringify(dir.data().members || []) !== JSON.stringify(acl.directory))
+      await setDoc(doc(db, 'accessControl', 'directory'), { members:acl.directory, updatedAt:serverTimestamp() });
+    _aclLastKey = key;
+    return { ok:true, ...acl };
+  } catch (e) { console.warn('접근 목록을 맞추지 못했어요', e); return { error:e }; }
+}
+
+// 운영진: 회원 명단 탭 → 🔒 접근 보호
+window.openAccessControl = async function() {
+  if (!isAdmin) return;
+  openModal(`<div class="modal-title">🔒 회원 전용 보호</div><div style="font-size:13px;color:var(--text2)">확인하는 중...</div>`, 'lg');
+  const r = await syncAccessControl({ force:true });
+  let main = null, rules = '';
+  try { const s = await getDoc(doc(db, 'accessControl', 'main')); main = s.exists() ? s.data() : null; } catch (e) {}
+  try { const res = await fetch('firestore.rules', { cache:'no-store' }); if (res.ok) rules = await res.text(); } catch (e) {}
+  const linked = members.filter(m => m.linkedUid);
+  const unlinked = members.filter(m => !m.linkedUid);
+  const pending = members.filter(m => m.linkPendingUid);
+  const updated = main?.updatedAt?.seconds ? formatDate(new Date(main.updatedAt.seconds * 1000)) : '';
+  const ready = !!main && (main.memberUids || []).length > 0;
+  openModal(`<div class="modal-title">🔒 회원 전용 보호</div>
+    <div style="font-size:13px;color:var(--text2);line-height:1.7;margin-bottom:12px">지금은 구글 계정으로 로그인만 하면 <b>누구나</b> 회원 정보·게시글을 볼 수 있어요. 보호를 켜면 <b>프로필이 연결된 회원만</b> 앱을 쓸 수 있고, 처음 온 사람은 이름을 골라 연결 요청 → 운영진 승인 후에 들어올 수 있어요.</div>
+    <div class="${ready ? 'alert alert-info' : 'alert alert-warning'}" style="font-size:13px"><i class="ti ti-${ready ? 'circle-check' : 'alert-triangle'}"></i><div>
+      ${ready ? `<b>1단계 완료 — 회원 목록 준비됨</b><br>연결된 회원 ${(main.memberUids||[]).length}명 · 운영진 ${(main.adminUids||[]).length}명이 등록돼 있어요${updated ? ` (${updated} 갱신)` : ''}. 회원이 연결·해제되면 운영진이 앱을 열 때 자동으로 맞춰져요.`
+        : `<b>회원 목록을 아직 만들지 못했어요.</b> ${r.error ? esc(awardsDbError(r.error)) : '회원 명단을 다 불러온 뒤 다시 열어주세요.'}`}
+      ${r.skipped === 'shrink' ? `<br><span style="color:var(--danger)">⚠️ 회원 ${r.removed}명이 한꺼번에 목록에서 빠지게 돼서 자동 갱신을 멈췄어요. 회원 정리를 한 게 맞다면 <a href="#" onclick="forceAclSync();return false">그래도 갱신</a>을 눌러주세요.</span>` : ''}
+    </div></div>
+    ${unlinked.length ? `<div class="alert alert-warning" style="font-size:12px"><i class="ti ti-user-question"></i><div>프로필이 <b>연결 안 된 회원 ${unlinked.length}명</b>은 보호를 켜면 연결 요청 화면만 보게 돼요. 먼저 단톡방에 "앱 로그인 → 내 프로필 연결"을 안내해주세요.${pending.length ? ` (지금 승인 대기 ${pending.length}명 — 회원 명단 탭 위에서 승인)` : ''}<br><span style="color:var(--text2)">${unlinked.slice(0, 30).map(m => esc(m.name)).join(', ')}${unlinked.length > 30 ? ' …' : ''}</span></div></div>` : ''}
+    <div style="font-size:13px;font-weight:600;margin:14px 0 6px">2단계 — Firebase에 규칙 붙여넣기</div>
+    <ol style="font-size:13px;line-height:1.9;padding-left:20px;margin-bottom:10px">
+      <li><a href="https://console.firebase.google.com/project/kiku-manager/firestore/rules" target="_blank" rel="noopener">Firebase 콘솔 → Firestore Database → 규칙</a> 열기</li>
+      <li>원래 있던 내용을 전부 지우고, 아래 규칙을 <b>복사해서 붙여넣기</b></li>
+      <li><b>게시</b> 누르기 — 1분 안에 적용돼요</li>
+    </ol>
+    ${rules ? `<textarea readonly class="rules-box" id="rules-text">${esc(rules)}</textarea>
+      <div class="flex" style="justify-content:flex-end;margin:6px 0 12px"><button class="btn btn-sm btn-primary" onclick="copyText(document.getElementById('rules-text').value,this)"><i class="ti ti-copy"></i> 규칙 복사</button></div>`
+      : `<div class="alert alert-warning" style="font-size:12px">규칙 파일을 불러오지 못했어요. 저장소의 firestore.rules 파일 내용을 붙여넣어 주세요.</div>`}
+    <details style="font-size:12px;color:var(--text2);margin-bottom:12px"><summary style="cursor:pointer">되돌리고 싶다면</summary>
+      <div style="margin-top:6px">규칙 화면 왼쪽의 예전 버전(로그인만 하면 허용)을 눌러 다시 게시하면 원래대로 돌아가요. 모임 주인 계정(qeqe…@gmail.com)은 규칙이 어떻든 항상 들어올 수 있어서 잠길 일은 없어요.</div></details>
+    <div class="flex" style="justify-content:flex-end"><button class="btn" onclick="closeModal()">닫기</button></div>`, 'lg');
+};
+window.forceAclSync = async function() {
+  if (!confirm('목록에서 빠지는 회원은 앱을 쓸 수 없게 돼요. 그래도 지금 명단대로 갱신할까요?')) return;
+  const r = await syncAccessControl({ force:true, allowShrink:true });
+  toast(r.ok ? '회원 목록을 갱신했어요' : '갱신하지 못했어요', r.ok ? 'success' : 'error');
+  if (r.ok) openAccessControl();
+};
+
+// ── 연결 안 된 사람이 보는 화면 (규칙이 켜져 있을 때) ──
+let _gateUnsub = null;
+function isPermissionDenied(e) { return e?.code === 'permission-denied' || /insufficient permissions/i.test(e?.message || ''); }
+function handleAccessDenied(e) {
+  if (!isPermissionDenied(e) || !currentUser) return false;
+  showAccessGate();
+  return true;
+}
+function hideAccessGate() {
+  if (_gateUnsub) { _gateUnsub(); _gateUnsub = null; }
+  document.getElementById('access-gate')?.remove();
+}
+async function showAccessGate() {
+  if (document.getElementById('access-gate')) return;
+  const el = document.createElement('div');
+  el.id = 'access-gate';
+  el.className = 'access-gate';
+  el.innerHTML = `<div class="access-card"><div style="font-size:42px">🎤</div><div style="font-size:13px;color:var(--text2)">확인하는 중...</div></div>`;
+  document.body.appendChild(el);
+  setSyncStatus('connected', '회원 승인 대기 중');
+  // 운영진이 승인해서 목록에 내 계정이 들어오면 바로 앱 열기
+  _gateUnsub = onSnapshot(doc(db, 'accessControl', 'main'), snap => {
+    if ((snap.data()?.memberUids || []).includes(currentUser?.uid)) {
+      hideAccessGate();
+      unsubscribers.forEach(u => u()); unsubscribers = [];
+      loadData();
+      toast('승인됐어요! KIKU에 온 걸 환영해요 🎤');
+    }
+  }, () => {});
+  renderAccessGate();
+}
+async function renderAccessGate() {
+  const el = document.getElementById('access-gate');
+  if (!el || !currentUser) return;
+  let dir = [];
+  try { const s = await getDoc(doc(db, 'accessControl', 'directory')); dir = s.exists() ? (s.data().members || []) : []; } catch (e) {}
+  let requested = null;
+  try { requested = JSON.parse(localStorage.getItem('kiku-link-request') || 'null'); } catch (e) {}
+  if (requested && requested.uid !== currentUser.uid) requested = null;
+  const mine = dir.find(d => d.pendingUid === currentUser.uid) || (requested && dir.find(d => d.id === requested.id));
+  const choices = dir.filter(d => !d.pendingUid || d.pendingUid === currentUser.uid);
+  el.innerHTML = `<div class="access-card">
+    <div style="font-size:42px;margin-bottom:6px">🎤</div>
+    <div style="font-size:18px;font-weight:600;margin-bottom:6px">KIKU 회원 전용이에요</div>
+    <div style="font-size:13px;color:var(--text2);line-height:1.7;margin-bottom:16px">${esc(currentUser.email || '')} 계정은 아직 회원 명단과 연결되지 않았어요.</div>
+    ${mine ? `<div class="alert alert-info" style="text-align:left;font-size:13px"><i class="ti ti-clock"></i><div><b>"${esc(mine.name)}"</b>(으)로 연결 요청을 보냈어요.<br>운영진이 승인하면 이 화면이 자동으로 열려요.</div></div>
+      <button class="btn btn-sm" style="margin-top:4px" onclick="localStorage.removeItem('kiku-link-request');renderAccessGate()">다른 이름으로 다시 요청</button>`
+    : `<div style="text-align:left;margin-bottom:10px"><label style="font-size:12px;color:var(--text2)">명단에서 본인 이름을 골라주세요</label>
+        <select id="gate-member" style="margin-top:4px"><option value="">선택하세요</option>${choices.map(d => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('')}</select></div>
+      ${choices.length ? '' : '<div style="font-size:12px;color:var(--warn);margin-bottom:10px">연결할 수 있는 이름이 없어요. 운영진에게 명단 추가를 부탁해주세요.</div>'}
+      <button class="btn btn-primary" style="width:100%" onclick="requestLinkFromGate()">연결 요청 보내기</button>`}
+    <div style="font-size:12px;color:var(--text3);margin-top:16px">다른 계정으로 로그인했다면 <a href="#" onclick="signOut();return false">로그아웃</a></div>
+  </div>`;
+}
+window.renderAccessGate = renderAccessGate;
+window.requestLinkFromGate = async function() {
+  const id = document.getElementById('gate-member')?.value;
+  if (!id) { alert('이름을 골라주세요.'); return; }
+  try {
+    await updateDoc(doc(db, 'members', id), {
+      linkPendingUid: currentUser.uid, linkPendingEmail: currentUser.email, linkPendingName: currentUser.displayName || currentUser.email,
+    });
+    try { localStorage.setItem('kiku-link-request', JSON.stringify({ uid:currentUser.uid, id })); } catch (e) {}
+    toast('연결 요청을 보냈어요. 운영진 승인 후 열려요', 'info');
+    renderAccessGate();
+  } catch (e) {
+    alert(isPermissionDenied(e) ? '이 이름은 이미 다른 계정과 연결돼 있어요. 운영진에게 문의해주세요.' : '요청하지 못했어요: ' + e.message);
+  }
 };
 
 // ── 역할 부여 (운영진/모임장) ────────────────────────────────────
