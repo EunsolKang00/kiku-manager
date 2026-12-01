@@ -33,6 +33,11 @@ let unsubscribers = [];
 // 사이드바 버튼 순서와 동일해야 함 (switchTab에서 인덱스로 매칭)
 const TABS = ['dashboard','notice','board','settlement','members','bung','ghost','stats','hall','playground','calendar','profile','gallery','updates'];
 let currentTab = 'dashboard';
+// 회원 명단이 서버에서 실제로 도착했는지. 도착 전에는 "연결 안 된 계정"으로 잘못 판단하지 않도록 함.
+// (예전에는 로그인 0.6초 뒤 무조건 확인해서, 휴대폰처럼 데이터가 늦게 오면 이미 연결된 계정에도
+//  "내 프로필 연결" 팝업이 빈 명단과 함께 떴음)
+let membersLoaded = false;
+let profileLinkCheckPending = false;
 
 // ── 공통 헬퍼 ─────────────────────────────────────────────────────
 // 사용자가 입력한 글(이름·제목·메모 등)을 innerHTML에 넣기 전에 반드시 거치는 이스케이프.
@@ -256,12 +261,15 @@ onAuthStateChanged(auth, async user => {
     updateSidebarUserDisplay();
     updateEditMode();
     initTheme();
+    // 프로필 연결 확인은 회원 명단이 실제로 도착한 뒤에 (loadData의 회원 목록 수신 시점에서 실행)
+    profileLinkCheckPending = true;
     await loadData();
     restoreTabFromHash();
-    setTimeout(checkProfileLink, 600);
   } else {
     currentUser = null;
     isAdmin = false;
+    membersLoaded = false;
+    profileLinkCheckPending = false;
     document.getElementById('login-screen').style.display = 'flex';
     document.getElementById('app').style.display = 'none';
   }
@@ -284,15 +292,19 @@ function refreshAdminStatus() {
 
 async function loadData() {
   setSyncStatus('loading', '데이터 불러오는 중...');
+  membersLoaded = false;
   // 실시간 연결이 끊기거나 권한 오류가 나면 상단 상태 표시줄에 알려줌 (예전에는 조용히 멈춤)
   const onSnapError = e => setSyncStatus('disconnected', '연결 오류: ' + (e?.message || e) + ' — 새로고침해주세요');
   try {
     const memberUnsub = onSnapshot(collection(db, 'members'), snap => {
       members = snap.docs.map(d => ({id: d.id, ...d.data()}));
+      // 오프라인일 때 오는 "빈 캐시" 결과는 실제 명단으로 보지 않음
+      if (!(snap.metadata?.fromCache && snap.empty)) membersLoaded = true;
       nextMemberId = members.length > 0 ? Math.max(...members.map(m => parseInt(m.numId)||0)) + 1 : 1;
       refreshAdminStatus();
       renderAll();
       checkAndFinalizeSeasonAwards();
+      onMembersUpdatedForProfileLink();
     }, onSnapError);
     const bungUnsub = onSnapshot(query(collection(db, 'bungs'), orderBy('date', 'desc')), snap => {
       bungs = snap.docs.map(d => ({id: d.id, ...d.data()}));
@@ -1025,22 +1037,34 @@ function getMyMember() {
   return members.find(m => m.linkedUid === currentUser.uid) || null;
 }
 
+function hasPendingLink() {
+  return !!currentUser && members.some(m => m.linkPendingUid === currentUser.uid);
+}
+function onMembersUpdatedForProfileLink() {
+  if (!currentUser || !membersLoaded) return;
+  if (profileLinkCheckPending) {
+    profileLinkCheckPending = false;
+    setTimeout(checkProfileLink, 400);
+  }
+  // 연결 팝업이 떠 있는데 연결이 확인되면(운영진 승인 등) 자동으로 닫음
+  if (document.getElementById('link-profile-modal') && (getMyMember() || hasPendingLink())) closeModal();
+}
+
 function checkProfileLink() {
-  if (!currentUser) return;
+  if (!currentUser || !membersLoaded) return;
   // 이미 다른 팝업을 보고 있으면 그 위에 덮어쓰지 않음
   if (document.getElementById('modal-backdrop').classList.contains('open')) return;
-  const me = getMyMember();
-  if (me) return;
-  const pending = members.find(m => m.linkPendingUid === currentUser.uid);
-  if (pending) return;
+  if (getMyMember() || hasPendingLink()) return;
   openLinkProfileModal();
 }
 
 window.openLinkProfileModal = function() {
   if (!currentUser) return requireLogin('프로필 연결은 로그인 후 이용할 수 있습니다.');
+  if (!membersLoaded) { toast('회원 명단을 불러오는 중이에요. 잠시 후 다시 눌러주세요', 'info'); return; }
   if (getMyMember()) { alert('이미 프로필이 연결되어 있습니다.'); return; }
+  if (hasPendingLink()) { alert('이미 연결 요청을 보냈어요. 운영진 확인 후 적용돼요.'); return; }
   const unlinked = members.filter(m => !m.linkedUid && !m.linkPendingUid);
-  openModal(`<div class="modal-title"><i class="ti ti-user-circle" style="font-size:17px;vertical-align:-3px;margin-right:4px"></i>내 프로필 연결</div>
+  openModal(`<div class="modal-title" id="link-profile-modal"><i class="ti ti-user-circle" style="font-size:17px;vertical-align:-3px;margin-right:4px"></i>내 프로필 연결</div>
     <div style="font-size:13px;color:var(--text2);margin-bottom:14px;line-height:1.7">${isAdmin?'명단에서 본인 이름을 선택해주세요. 운영진 계정은 즉시 연결됩니다.':'처음 로그인하셨네요! 명단에서 본인 이름을 선택해주세요.<br>운영진 확인 후 연결이 확정됩니다.'}</div>
     <div class="form-group"><label>본인 이름 선택</label>
       <select id="link-member-select"><option value="">선택하세요</option>
@@ -3709,6 +3733,7 @@ window.deleteRollingMessage = async function(id, memberId) {
 };
 
 const UPDATES=[
+  {version:'v4.18.1',date:'2026.11.30',items:['[버그 수정] 이미 프로필이 연결된 계정으로 로그인해도 "내 프로필 연결" 팝업이 뜨던 문제 수정 — 로그인 0.6초 뒤에 무조건 연결 여부를 확인해서, 휴대폰처럼 회원 명단이 늦게 도착하면 연결 안 된 계정으로 잘못 판단하고 빈 명단과 함께 팝업이 떴음. 이제 회원 명단을 실제로 받은 뒤에만 확인','연결 요청을 이미 보낸 상태면 팝업 대신 안내만 표시, 연결 팝업이 떠 있는 동안 운영진이 승인하면 팝업이 자동으로 닫힘, 명단을 불러오기 전에 "내 프로필 연결"을 누르면 잠시 후 다시 눌러달라고 안내']},
   {version:'v4.18.0',date:'2026.10.04',items:['화면 효과 추가 — 탭을 옮길 때 내용이 부드럽게 떠오르고, 팝업이 열리고 닫힐 때 자연스럽게 나타났다 사라지도록 변경','저장·삭제·복사 등을 하면 화면 아래에 잠깐 결과 알림(토스트)이 떴다 사라짐','앱을 처음 열 때 빈 화면 대신 🎤 로딩 화면 표시, 다크 모드도 첫 화면부터 바로 적용','오늘 있는 벙은 대시보드에 "오늘 · D-DAY"로 강조, 벙 목록에는 "오늘" 배지가 은은하게 깜빡임','참석자 태그가 추가될 때 톡 튀어나오는 효과, 통계·명예의 전당 막대그래프가 차오르는 효과, 카드에 마우스를 올리면 살짝 떠오르는 효과','다크/라이트 모드 전환 시 색이 부드럽게 바뀜, 버튼을 누르면 살짝 눌리는 느낌 추가, 저장 중인 버튼에는 로딩 표시','기기에서 "동작 줄이기"를 켜둔 경우에는 애니메이션이 자동으로 꺼짐']},
   {version:'v4.17.0',date:'2026.10.04',items:['유령 현황 기준 통일 — 기산일이 지난 뒤 정리를 마치기 전까지는 대시보드·회원 명단·유령 정리 탭이 모두 "이번 정리" 기준으로 표시되고, 초기화(또는 "이미 정리했어요")를 누르면 "다음 정리" 기준 미리보기로 바뀜 (예전에는 기산일 다음 날부터 지난주에 온 회원까지 전부 유령 대상으로 보였음). 정리 완료 상태는 서버에 저장되어 다른 운영진 화면에도 반영 (저장 권한이 없으면 완료를 누른 기기에만 반영된다고 알려줌), 실수로 완료했으면 "완료 취소"로 되돌릴 수 있음','운영진에게는 이번 정리가 남아 있으면 대시보드 상단에 "정리하기" 안내 표시, 다음 정리일까지 남은 날짜를 달력 날짜 기준으로 정확히 계산','벙 목록을 월별로 묶어 보여주고 벙 이름·장소·참석자(별명 포함)로 검색 가능, 예정 벙에는 D-day 표시','벙 추가·수정 시 예전에 입력했던 장소·시간·주제를 자동완성으로 추천, 벙 이름을 비워두면 "10월 4일 번개"처럼 자동으로 지어짐','캘린더에서 날짜를 누르면 그날 벙을 바로 추가(운영진), "오늘" 버튼으로 이번 달로 바로 이동, 벙 상세에서 바로 수정 가능','회원 명단에서 이름을 누르면 그 회원 프로필로 이동, 회원 수 표시, 검색은 이름·별명 모두에서 대소문자 무시','지금 보던 탭이 주소 끝(#members 등)에 기억되어 새로고침해도 그대로 유지되고, 휴대폰 뒤로가기로 이전 탭으로 돌아가거나 열린 팝업만 닫을 수 있음. Esc 키로도 팝업 닫기','갤러리 사진 크게 보기에서 좌우 버튼·키보드 화살표·스와이프로 사진 넘기기','공지사항 빨간 점은 마지막으로 확인한 뒤 새 공지가 올라왔을 때만 표시','통계 탭의 "최근 2개월"을 오늘 기준 최근 두 달로 변경 (기산일 직후에는 기간이 며칠뿐이라 통계가 거의 비어 보이던 문제)','백업 파일에 게시글·플레이리스트·시즌 업적·정산 내역까지 함께 저장','휴대폰에서 입력칸을 누를 때 화면이 확대되던 문제 방지, 금액 입력칸은 숫자 키패드로 열림','카카오톡 인앱 브라우저처럼 복사 기능이 막힌 환경에서도 공지·정산·회고·퇴출 메시지 복사가 되도록 보완','오늘의 노래 추천에 유튜브 링크가 있으면 바로 듣기 링크 표시, 연결이 끊기면 상단 상태줄에 오류 표시']},
   {version:'v4.16.1',date:'2026.10.04',items:['[버그 수정] 정산에서 "벙 선택"으로 시작했다가 "직접 입력"으로 바꾸면, 아무도 체크하지 않았는데 이전 벙 참석자 인원수로 나눠 계산되고 정산 텍스트에 회원 ID가 찍히던 문제 수정 — 모드나 벙을 바꾸면 항목 참여자가 새 참가자 기준으로 다시 맞춰짐','[버그 수정] 정산 직접 입력에서 참가자를 나중에 추가하면 이미 만든 항목에 포함되지 않던 문제 수정 (추가한 사람은 모든 항목에 자동 포함, 빠지는 항목만 체크 해제)','[버그 수정] 정산 저장 후 정산 탭 목록에 바로 안 보이던 문제, 항목명을 비워두면 금액은 계산되는데 저장 내역에서는 빠지던 문제 수정','[버그 수정] 벙 추가·수정 참석자 목록에서 체크박스를 직접 누르면 선택이 안 되고, 이름 글자를 눌러야만 선택되던 문제 수정 (체크박스와 위쪽 태그가 항상 같게 유지)','[버그 수정] 일반 회원·게스트에게도 화면이 다시 그려지면 벙·회원 수정/삭제 버튼이 보이던 문제 수정','[버그 수정] 한국 시간 오전 9시 전에 벙·회원을 추가하면 기본 날짜가 어제로 들어가던 문제, 오늘 있는 벙이 오전 9시 이후 "완료"로 바뀌고 대시보드에서 사라지던 문제 수정','[버그 수정] 회원 명단 정렬(가입일순/이름순/참여율순)을 바꿔도 아무 변화가 없던 문제 수정','[버그 수정] 회원 프로필 검색에서 프로필 사진이 있는 회원은 검색되지 않던 문제 수정','[버그 수정] 한글 입력 중 엔터를 누르면 마지막 글자가 입력칸에 남거나 댓글이 두 번 등록될 수 있던 문제 수정','[버그 수정] 저장 버튼을 빠르게 두 번 누르면 벙·회원·글이 두 개씩 저장되던 문제 수정 (처리 중에는 버튼 잠금)','[버그 수정] 노래 토너먼트 투표창을 바깥 클릭으로 닫으면 투표가 바뀔 때마다 창이 다시 뜨던 문제 수정','[버그 수정] 12월 말에 1월 초 가입 기념일이 보이지 않던 문제 수정, 참석자에서 빠져 최근 참여일이 앞당겨질 때 "유령에서 부활" 업적이 잘못 달리던 문제 수정','[보안] 게시글 제목·닉네임·메모 등에 HTML/스크립트를 넣으면 다른 사람 화면에서 실행될 수 있던 문제 수정 — 사용자가 입력한 글은 모두 글자 그대로 표시']},
