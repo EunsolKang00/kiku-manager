@@ -6377,6 +6377,7 @@ window.deleteRollingMessage = async function(id, memberId) {
 };
 
 const UPDATES=[
+  {version:'v4.23.1',date:'2026.12.02',items:['🖥️ 키쿠위키 컴퓨터 화면 개선 — 넓은 화면에서 빈 공간 없이 가운데로 넓게 보이고, 문서 오른쪽에 "최근 바뀐 문서·최근 토론·둘러보기" 카드가 붙음 (휴대폰 화면은 그대로)','컴퓨터에서 편집할 때 왼쪽 편집 칸, 오른쪽 미리보기를 나란히 보여주고 쓰는 대로 바로 바뀜','틀에서 안 채운 " * " 목록이나 빈 인용문(">")은 빈 점·빈 상자로 보이지 않게 정리']},
   {version:'v4.23.0',date:'2026.12.01',items:['📖 키쿠위키 오픈 (명예의 전당 아래 탭) — 나무위키처럼 회원 누구나 문서를 만들고 고치는 KIKU 백과사전','나무위키 문법(나무마크) 지원: 문단(== ==, 접힌 문단 ==# #==, 자동 번호·목차), 굵게·기울임·밑줄·취소선·위/아래첨자·글자 크기·색(다크 모드 색 따로), 링크·빨간 링크·앵커·하위 문서, 각주(이름 붙은 각주, 누르면 팝업), 목록·인용·가로줄, 표(칸 합치기·정렬·배경색·표 너비), 접기·꾸민 상자, 유튜브·나이·디데이·루비 등 매크로, 틀(include + @인자@), 분류, 넘겨주기(#redirect), 주석','키쿠 전용 매크로: [회원정보(이름)] 회원 정보 상자(가입일·참석·벙주·애창곡·업적 자동), [벙(날짜)] 그날 벙과 참석자, [최근벙(5)], [회원목록]','문서마다 역링크·토론·편집·역사·더보기(RAW·이동·삭제·보호). 역사에서 두 판 비교(바뀐 글자 강조)와 되돌리기, 삭제한 문서도 되살리기 가능','편집기: 버튼으로 문법 넣기, 미리보기, 바뀐 점 보기, 문단만 편집, 사진 올리기, 편집 요약, 쓰던 글 자동 임시 저장, 동시에 고치면 편집 충돌 안내(덮어쓰기 방지)','대문(꾸밀 수 있는 키쿠위키:대문 문서 + 최근 바뀐 문서·최근 토론·문서가 필요한 회원), 검색(자동완성·초성 검색·본문 검색), 최근 변경·최근 토론, 특수 기능(모든 문서·분류 목록·작성이 필요한 문서·고립된 문서·분류 안 된 문서·오래된/짧은/긴 문서·회원 문서 현황·틀·넘겨주기·내 기여·랜덤)','회원 별명으로 검색·링크해도 그 회원 문서로 넘어가고, 회원 프로필에 "📖 키쿠위키" 버튼 추가. 주소(#wiki/w/문서이름)로 문서 링크 공유 가능']},
   {version:'v4.22.1',date:'2026.12.01',items:['📦 사진 업로드 오류(storage/quota-exceeded) 해결 — 2026년 2월부터 Firebase 무료(Spark) 요금제에서는 사진 저장소(Storage)를 쓸 수 없게 바뀌어서, 이상형월드컵 만들기·프로필 사진·게시글 사진·갤러리 업로드가 전부 실패하던 문제','이제 Storage가 막혀 있으면 사진을 알맞은 크기로 줄여서(WebP/JPG) 앱 DB(Firestore)에 대신 저장하고 화면에서 그대로 보여줌. 무료 요금제 그대로 사용 가능','갤러리는 예전 Storage 사진과 새로 DB에 올린 사진을 함께 보여주고, Storage를 쓸 수 없을 때 안내 문구 표시. 사진·이상형월드컵을 지우면 DB에 저장된 사진도 함께 정리']},
   {version:'v4.22.0',date:'2026.12.01',items:['💸 정산 문구를 사람 중심으로 변경 — 맨 위에 "인당 보낼 금액"만 간단히 보여주고, 아래 "📝 내역"에 "사탕 = 레드버튼(12,600) + 뇌산마을(15,050) + … = 37,150원"처럼 사람마다 어떤 항목이 얼마인지 설명','내역은 "항목별 자세히 / 묶어서 간단히 / 빼기" 중에 고를 수 있고, 예전처럼 "항목 금액 ÷ 인원" 줄도 넣을 수 있음 (고른 방식은 기기에 기억됨)','정산 항목에 "묶음" 칸 추가 — 음료·디저트를 "카페"로 묶는 식으로 간단히 보기에서 합쳐서 표시. 비워두면 "보겜 콜라·보겜 아이스티"처럼 앞 단어가 같은 항목끼리 자동으로 묶임','📋 텍스트로 정산 입력 — 영수증 메모·예전 정산 문구를 대충 붙여넣으면 항목·금액·사람을 알아서 정리 (88200 / 88,200원 / 8.5=8,500원 / 2만, "두개·2잔·x2" 수량, "전원·○○ 빼고", 괄호 속 이름, [카페] 같은 묶음 줄). 기존 항목 뒤에 추가하거나 통째로 바꾸기 선택','✏️ 저장된 정산 수정 — 정산 목록·보기 화면의 "수정"으로 계산기에 다시 불러와서 고친 뒤 저장 (운영진 또는 정산을 만든 사람)']},
@@ -6781,6 +6782,8 @@ function wikiOnData(kind) {
   if (currentTab !== 'wiki') return;
   const a = wikiRoute.a;
   if (!wikiDrawnReady) { wikiRender(); return; }
+  const aside = document.getElementById('wk-aside'); // 넓은 화면 오른쪽 카드는 문서를 다시 그리지 않고 따로 갱신
+  if (aside) aside.innerHTML = wikiSideCards(false);
   if (a === 'edit' || a === 'history' || a === 'rev' || a === 'diff' || a === 'recent' || (a === 'special' && wikiRoute.args[0] === 'mine')) return;
   if (a === 'thread') { if (kind === 'threads') wikiRenderThreadHead(); return; }
   if (a === 'w' && wikiSigOf(wikiRoute) === wikiLastSig) return;
@@ -6871,7 +6874,9 @@ function wikiRender() {
     catch (e) { console.error(e); html = `<div class="wk-page"><div class="wk-note">화면을 그리는 중 오류가 났어요: ${esc(e.message)}</div></div>`; }
   }
   if (wikiRoute.a === 'w') wikiLastSig = wikiSigOf(wikiRoute);
-  main.innerHTML = html;
+  // 넓은 화면(컴퓨터)에서는 문서 오른쪽에 최근 바뀐 문서·최근 토론 카드 (대문·편집 화면은 제외, 좁은 화면에서는 CSS로 숨김)
+  const withAside = wikiReady && !wikiLoadError && wikiRoute.a !== 'home' && wikiRoute.a !== 'edit';
+  main.innerHTML = withAside ? `<div class="wk-layout"><div class="wk-col">${html}</div><aside class="wk-aside" id="wk-aside">${wikiSideCards(false)}</aside></div>` : html;
   wikiAfterRender(wikiRoute, tok);
 }
 function wikiViewHtml(r) {
@@ -6895,7 +6900,7 @@ function wikiViewHtml(r) {
 }
 function wikiAfterRender(r, tok) {
   const t = normTitle(r.args[0] || '');
-  if (r.a === 'edit' && wikiEdit) wikiEditCount();
+  if (r.a === 'edit' && wikiEdit) wikiEditMount();
   else if (r.a === 'history') wikiLoadHistory(tok, t);
   else if (r.a === 'rev') wikiLoadRev(tok, t, parseInt(r.args[1], 10));
   else if (r.a === 'diff') wikiLoadDiff(tok, t, parseInt(r.args[1], 10), parseInt(r.args[2], 10));
@@ -6950,14 +6955,25 @@ function wikiSubpagesHtml(title) {
 }
 
 // ── 대문 ──
+// 오른쪽 카드 (대문 옆, 넓은 화면에서는 문서 옆에도): 최근 바뀐 문서·최근 토론·(대문만) 문서가 필요한 회원·둘러보기
+function wikiSideCards(home) {
+  const pages = [...wikiPages.values()].filter(p => !p.deleted);
+  const recent = [...pages].sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0)).slice(0, 10);
+  const threads = [...wikiThreads].sort((a, b) => (b.lastAt?.seconds || 0) - (a.lastAt?.seconds || 0)).slice(0, 5);
+  const noPage = home ? sortMembersByName(members.filter(m => m.name && !wikiGet(m.name) && !wikiAliasTarget(m.name))) : [];
+  return `<div class="wk-card"><div class="wk-card-h"><span>🕒 최근 바뀐 문서</span>${wikiA('recent', [], '더보기')}</div>${recent.length ? `<ul class="wk-mini">${recent.map(p => `<li>${wikiLinkHtml(p.title)}<span>${wikiAgo(p.updatedAt)}</span></li>`).join('')}</ul>` : '<div class="wk-dim">아직 문서가 없어요. 첫 문서를 만들어보세요!</div>'}</div>
+    <div class="wk-card"><div class="wk-card-h"><span>💬 최근 토론</span>${wikiA('recentdisc', [], '더보기')}</div>${threads.length ? `<ul class="wk-mini">${threads.map(t => `<li>${wikiA('thread', [t.id], esc(t.topic))}<span>${esc(wikiHidTitle(t.hid) || t.title || '')}</span></li>`).join('')}</ul>` : '<div class="wk-dim">아직 토론이 없어요.</div>'}</div>
+    ${noPage.length ? `<div class="wk-card"><div class="wk-card-h"><span>✍️ 문서가 필요한 회원 ${noPage.length}명</span></div><div class="wk-chips">${noPage.slice(0, 24).map(m => wikiLinkHtml(m.name)).join('')}${noPage.length > 24 ? wikiA('special', ['members'], `+${noPage.length - 24}명`) : ''}</div></div>` : ''}
+    <div class="wk-card"><div class="wk-card-h"><span>🧭 둘러보기</span></div><div class="wk-links">
+      <a href="#" onclick="event.preventDefault();wikiRandom()">🎲 랜덤 문서</a>
+      ${wikiA('special', ['all'], '📚 모든 문서')}${wikiA('special', ['cats'], '🗂️ 분류 목록')}${wikiA('special', ['wanted'], '🔴 작성이 필요한 문서')}${wikiA('w', [WIKI_HELP], '❓ 문법 도움말')}${wikiA('special', [], '🧰 특수 기능')}
+    </div></div>`;
+}
 function wikiHomeHtml() {
   const home = wikiGet(WIKI_HOME);
   const pages = [...wikiPages.values()].filter(p => !p.deleted);
   const today = todayStr();
   const todayEdits = pages.filter(p => { const d = wikiTs(p.updatedAt); return d && toDateStr(d) === today; }).length;
-  const recent = [...pages].sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0)).slice(0, 10);
-  const noPage = sortMembersByName(members.filter(m => m.name && !wikiGet(m.name) && !wikiAliasTarget(m.name)));
-  const threads = [...wikiThreads].sort((a, b) => (b.lastAt?.seconds || 0) - (a.lastAt?.seconds || 0)).slice(0, 5);
   const body = parseWiki(home ? home.text : WIKI_DEFAULT_HOME, wikiParseOpts(WIKI_HOME)).html;
   return `<div class="wk-home">
     <div class="wk-hero">
@@ -6969,15 +6985,7 @@ function wikiHomeHtml() {
         <div class="wk-head"><h1 class="wk-title">${wikiTitleHtml(WIKI_HOME)}</h1><div class="wk-actions">${home ? wikiActionBtns(WIKI_HOME, 'w') : `<button class="btn btn-sm btn-primary" onclick="${wikiNavJs('edit', [WIKI_HOME])}"><i class="ti ti-pencil"></i><span>대문 꾸미기</span></button>`}</div></div>
         <div class="wk-doc" data-title="${esc(WIKI_HOME)}">${body}</div>
       </article>
-      <aside class="wk-side">
-        <div class="wk-card"><div class="wk-card-h"><span>🕒 최근 바뀐 문서</span>${wikiA('recent', [], '더보기')}</div>${recent.length ? `<ul class="wk-mini">${recent.map(p => `<li>${wikiLinkHtml(p.title)}<span>${wikiAgo(p.updatedAt)}</span></li>`).join('')}</ul>` : '<div class="wk-dim">아직 문서가 없어요. 첫 문서를 만들어보세요!</div>'}</div>
-        <div class="wk-card"><div class="wk-card-h"><span>💬 최근 토론</span>${wikiA('recentdisc', [], '더보기')}</div>${threads.length ? `<ul class="wk-mini">${threads.map(t => `<li>${wikiA('thread', [t.id], esc(t.topic))}<span>${esc(wikiHidTitle(t.hid) || t.title || '')}</span></li>`).join('')}</ul>` : '<div class="wk-dim">아직 토론이 없어요.</div>'}</div>
-        ${noPage.length ? `<div class="wk-card"><div class="wk-card-h"><span>✍️ 문서가 필요한 회원 ${noPage.length}명</span></div><div class="wk-chips">${noPage.slice(0, 24).map(m => wikiLinkHtml(m.name)).join('')}${noPage.length > 24 ? wikiA('special', ['members'], `+${noPage.length - 24}명`) : ''}</div></div>` : ''}
-        <div class="wk-card"><div class="wk-card-h"><span>🧭 둘러보기</span></div><div class="wk-links">
-          <a href="#" onclick="event.preventDefault();wikiRandom()">🎲 랜덤 문서</a>
-          ${wikiA('special', ['all'], '📚 모든 문서')}${wikiA('special', ['cats'], '🗂️ 분류 목록')}${wikiA('special', ['wanted'], '🔴 작성이 필요한 문서')}${wikiA('w', [WIKI_HELP], '❓ 문법 도움말')}
-        </div></div>
-      </aside>
+      <aside class="wk-side">${wikiSideCards(true)}</aside>
     </div>
   </div>`;
 }
@@ -7180,8 +7188,10 @@ function wikiEditHtml(title, secArg) {
     ${tplKey ? `<div class="wk-tpl"><span class="wk-dim">문서 틀</span>${WIKI_TEMPLATES.map(t => `<button class="btn btn-sm${t.key === tplKey ? ' is-active' : ''}" data-tpl="${t.key}" onclick="wikiApplyTemplate('${t.key}')">${t.label}</button>`).join('')}</div>` : ''}
     <div class="wk-edtabs"><button class="is-active" data-t="edit" onclick="wikiEdTab('edit')">✏️ 편집</button><button data-t="preview" onclick="wikiEdTab('preview')">👀 미리보기</button>${live ? `<button data-t="diff" onclick="wikiEdTab('diff')">🔍 바뀐 점</button>` : ''}</div>
     <div class="wk-toolbar" id="wk-toolbar">${WIKI_TOOLS.map(([k, icon, l]) => `<button type="button" class="wk-tool" title="${l}" aria-label="${l}" onclick="wikiTool('${k}')"><i class="ti ti-${icon}"></i></button>`).join('')}</div>
-    <textarea id="wk-text" class="wk-textarea" spellcheck="false" autocapitalize="off" oninput="wikiEditInput()" onkeydown="wikiEditKey(event)">${esc(text)}</textarea>
-    <div id="wk-preview" class="wk-doc wk-preview" data-title="${esc(title)}" hidden></div>
+    <div class="wk-edarea" id="wk-edarea">
+      <textarea id="wk-text" class="wk-textarea" spellcheck="false" autocapitalize="off" oninput="wikiEditInput()" onkeydown="wikiEditKey(event)">${esc(text)}</textarea>
+      <div id="wk-preview" class="wk-doc wk-preview" data-title="${esc(title)}" hidden></div>
+    </div>
     <div id="wk-ed-diff" hidden></div>
     <div class="wk-edfoot">
       <input id="wk-summary" type="text" maxlength="150" placeholder="편집 요약 — 무엇을 고쳤는지 짧게 (선택)" onkeydown="if(event.key==='Enter'){event.preventDefault();}">
@@ -7195,6 +7205,23 @@ function wikiEditCount() {
   const ta = document.getElementById('wk-text'), c = document.getElementById('wk-count');
   if (ta && c) c.textContent = `${ta.value.length.toLocaleString()}자`;
 }
+// 넓은 화면(컴퓨터)에서는 편집 칸 오른쪽에 미리보기를 나란히 두고, 쓰는 대로 바로 바뀌게
+function wikiEditSplit() { return !!document.getElementById('wk-edarea')?.classList.contains('is-split'); }
+function wikiEditMount() {
+  wikiEditCount();
+  const area = document.getElementById('wk-edarea'), pv = document.getElementById('wk-preview');
+  if (!area || !pv) return;
+  const split = window.matchMedia('(min-width:1200px)').matches;
+  area.classList.toggle('is-split', split);
+  document.querySelector('.wk-edtabs [data-t="preview"]')?.toggleAttribute('hidden', split);
+  if (split) { pv.hidden = false; wikiLivePreview(); }
+}
+let _wikiPvTimer = null;
+function wikiLivePreview() {
+  const pv = document.getElementById('wk-preview'), ta = document.getElementById('wk-text');
+  if (!pv || !ta || !wikiEdit || !wikiEditSplit()) return;
+  pv.innerHTML = parseWiki(ta.value, wikiParseOpts(wikiEdit.title)).html || '<p class="wk-dim">(쓰는 내용이 여기에 바로 보여요)</p>';
+}
 window.wikiEditInput = function() {
   const ta = document.getElementById('wk-text');
   if (!ta || !wikiEdit) return;
@@ -7202,6 +7229,8 @@ window.wikiEditInput = function() {
   wikiEditCount();
   clearTimeout(_wikiDraftTimer);
   _wikiDraftTimer = setTimeout(() => wikiSaveDraft(ta.value), 700);
+  clearTimeout(_wikiPvTimer);
+  _wikiPvTimer = setTimeout(wikiLivePreview, 250);
 };
 function wikiDraftKey(title, section) { return `kiku-wiki-draft:${title}:${section ?? 'all'}`; }
 function wikiSaveDraft(text) {
@@ -7239,6 +7268,11 @@ window.wikiEdTab = function(t) {
   const ta = document.getElementById('wk-text'), pv = document.getElementById('wk-preview'), df = document.getElementById('wk-ed-diff'), tb = document.getElementById('wk-toolbar');
   if (!ta || !wikiEdit) return;
   document.querySelectorAll('.wk-edtabs button').forEach(b => b.classList.toggle('is-active', b.dataset.t === t));
+  if (wikiEditSplit()) { // 나란히 보기: 편집 = 편집 칸 + 미리보기, 바뀐 점 = 비교만
+    ta.hidden = pv.hidden = tb.hidden = t === 'diff'; df.hidden = t !== 'diff';
+    if (t === 'diff') df.innerHTML = diffHtml(diffLines(wikiEdit.original, ta.value)); else wikiLivePreview();
+    return;
+  }
   ta.hidden = t !== 'edit'; tb.hidden = t !== 'edit'; pv.hidden = t !== 'preview'; df.hidden = t !== 'diff';
   if (t === 'preview') pv.innerHTML = parseWiki(ta.value, wikiParseOpts(wikiEdit.title)).html || '<p class="wk-dim">(빈 문서)</p>';
   if (t === 'diff') df.innerHTML = diffHtml(diffLines(wikiEdit.original, ta.value));
