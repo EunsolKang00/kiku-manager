@@ -338,7 +338,9 @@ function blocksInner(lines, S, mode) {
         if (items.length && /^[ \t]+\S/.test(lines[j].t) && !lines[j].t.trim().startsWith('||')) { items[items.length - 1].lines.push(lines[j].t.trim()); j++; continue; }
         break;
       }
-      parts.push(listHtml(items, S));
+      // 내용 없는 항목(" * "만 쓴 줄, 틀에서 안 채운 자리)은 빈 점으로 보이지 않게 뺌
+      const kept = items.filter(it => it.lines.some(l => l.trim()));
+      if (kept.length) parts.push(listHtml(kept, S));
       i = j - 1;
       continue;
     }
@@ -348,7 +350,7 @@ function blocksInner(lines, S, mode) {
       const inner = [];
       let j = i;
       while (j < lines.length && lines[j].t.startsWith('>')) { inner.push({ t: lines[j].t.replace(/^>\s?/, ''), n: -1 }); j++; }
-      parts.push(`<blockquote class="wk-quote">${blocks(inner, S, { top: false }).filter(p => typeof p === 'string').join('')}</blockquote>`);
+      if (inner.some(l => l.t.replace(/[>\s]/g, ''))) parts.push(`<blockquote class="wk-quote">${blocks(inner, S, { top: false }).filter(p => typeof p === 'string').join('')}</blockquote>`);
       i = j - 1;
       continue;
     }
