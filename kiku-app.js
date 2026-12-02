@@ -1,7 +1,8 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut as fbSignOut } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, serverTimestamp, arrayUnion, arrayRemove } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, where, limit, runTransaction, serverTimestamp, arrayUnion, arrayRemove } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { getStorage, ref, uploadBytes, getDownloadURL, deleteObject, listAll } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js';
+import { parseWiki, sectionRange, diffLines, diffHtml, diffStats, wikiPlain, chosung, isChosungQuery, groupByIndex, normTitle, titleError, wikiNs, parentTitle, ytId } from './kiku-wiki.js';
 
 const firebaseConfig = {
   apiKey: "AIzaSyAUd5S0LBl9NtmGIk53n4twgOs0jKkWGN4",
@@ -31,7 +32,7 @@ let calYear = TODAY.getFullYear(), calMonth = TODAY.getMonth();
 let selectedMemberId = null;
 let unsubscribers = [];
 // 사이드바 버튼 순서와 동일해야 함 (switchTab에서 인덱스로 매칭)
-const TABS = ['dashboard','notice','board','settlement','members','bung','ghost','stats','hall','playground','calendar','profile','gallery','updates'];
+const TABS = ['dashboard','notice','board','settlement','members','bung','ghost','stats','hall','wiki','playground','calendar','profile','gallery','updates'];
 let currentTab = 'dashboard';
 // 회원 명단이 서버에서 실제로 도착했는지. 도착 전에는 "연결 안 된 계정"으로 잘못 판단하지 않도록 함.
 // (예전에는 로그인 0.6초 뒤 무조건 확인해서, 휴대폰처럼 데이터가 늦게 오면 이미 연결된 계정에도
@@ -2933,6 +2934,7 @@ function renderAll() {
   // 따로 그려지는 탭은 지금 보고 있을 때만 갱신 (다른 운영진이 수정한 내용이 바로 반영되도록)
   if (currentTab === 'calendar') renderCalendar();
   if (currentTab === 'profile' && !selectedMemberId) renderProfileList();
+  if (currentTab === 'wiki') wikiOnAppData(); // 회원정보·벙 매크로가 새 명단으로 다시 그려지도록
   refreshCheckinCodeModal();
 }
 
@@ -4718,7 +4720,7 @@ function renderMemberProfile(id) {
   const aliases = memberAliases(m);
   el.innerHTML=`
   <div style="margin-bottom:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><button class="btn btn-sm" onclick="backToProfileList()"><i class="ti ti-arrow-left"></i> 목록으로</button>
-  <div class="flex" style="gap:6px;flex-wrap:wrap"><button class="btn btn-sm" onclick="openYearRecap('${m.id}')">🎁 ${defaultAwardsYear()} 결산 카드</button>
+  <div class="flex" style="gap:6px;flex-wrap:wrap"><button class="btn btn-sm" onclick="wikiOpen(${jsArg(m.name)})">📖 키쿠위키</button><button class="btn btn-sm" onclick="openYearRecap('${m.id}')">🎁 ${defaultAwardsYear()} 결산 카드</button>
   ${isMyProfile?`<button class="btn btn-sm btn-primary" onclick="openEditMyProfile('${m.id}')"><i class="ti ti-edit"></i> 내 프로필 수정</button>`:''}</div></div>
   <div class="profile-card">
     <div style="display:flex;align-items:center;gap:16px;margin-bottom:16px">
@@ -6375,6 +6377,7 @@ window.deleteRollingMessage = async function(id, memberId) {
 };
 
 const UPDATES=[
+  {version:'v4.23.0',date:'2026.12.01',items:['📖 키쿠위키 오픈 (명예의 전당 아래 탭) — 나무위키처럼 회원 누구나 문서를 만들고 고치는 KIKU 백과사전','나무위키 문법(나무마크) 지원: 문단(== ==, 접힌 문단 ==# #==, 자동 번호·목차), 굵게·기울임·밑줄·취소선·위/아래첨자·글자 크기·색(다크 모드 색 따로), 링크·빨간 링크·앵커·하위 문서, 각주(이름 붙은 각주, 누르면 팝업), 목록·인용·가로줄, 표(칸 합치기·정렬·배경색·표 너비), 접기·꾸민 상자, 유튜브·나이·디데이·루비 등 매크로, 틀(include + @인자@), 분류, 넘겨주기(#redirect), 주석','키쿠 전용 매크로: [회원정보(이름)] 회원 정보 상자(가입일·참석·벙주·애창곡·업적 자동), [벙(날짜)] 그날 벙과 참석자, [최근벙(5)], [회원목록]','문서마다 역링크·토론·편집·역사·더보기(RAW·이동·삭제·보호). 역사에서 두 판 비교(바뀐 글자 강조)와 되돌리기, 삭제한 문서도 되살리기 가능','편집기: 버튼으로 문법 넣기, 미리보기, 바뀐 점 보기, 문단만 편집, 사진 올리기, 편집 요약, 쓰던 글 자동 임시 저장, 동시에 고치면 편집 충돌 안내(덮어쓰기 방지)','대문(꾸밀 수 있는 키쿠위키:대문 문서 + 최근 바뀐 문서·최근 토론·문서가 필요한 회원), 검색(자동완성·초성 검색·본문 검색), 최근 변경·최근 토론, 특수 기능(모든 문서·분류 목록·작성이 필요한 문서·고립된 문서·분류 안 된 문서·오래된/짧은/긴 문서·회원 문서 현황·틀·넘겨주기·내 기여·랜덤)','회원 별명으로 검색·링크해도 그 회원 문서로 넘어가고, 회원 프로필에 "📖 키쿠위키" 버튼 추가. 주소(#wiki/w/문서이름)로 문서 링크 공유 가능']},
   {version:'v4.22.1',date:'2026.12.01',items:['📦 사진 업로드 오류(storage/quota-exceeded) 해결 — 2026년 2월부터 Firebase 무료(Spark) 요금제에서는 사진 저장소(Storage)를 쓸 수 없게 바뀌어서, 이상형월드컵 만들기·프로필 사진·게시글 사진·갤러리 업로드가 전부 실패하던 문제','이제 Storage가 막혀 있으면 사진을 알맞은 크기로 줄여서(WebP/JPG) 앱 DB(Firestore)에 대신 저장하고 화면에서 그대로 보여줌. 무료 요금제 그대로 사용 가능','갤러리는 예전 Storage 사진과 새로 DB에 올린 사진을 함께 보여주고, Storage를 쓸 수 없을 때 안내 문구 표시. 사진·이상형월드컵을 지우면 DB에 저장된 사진도 함께 정리']},
   {version:'v4.22.0',date:'2026.12.01',items:['💸 정산 문구를 사람 중심으로 변경 — 맨 위에 "인당 보낼 금액"만 간단히 보여주고, 아래 "📝 내역"에 "사탕 = 레드버튼(12,600) + 뇌산마을(15,050) + … = 37,150원"처럼 사람마다 어떤 항목이 얼마인지 설명','내역은 "항목별 자세히 / 묶어서 간단히 / 빼기" 중에 고를 수 있고, 예전처럼 "항목 금액 ÷ 인원" 줄도 넣을 수 있음 (고른 방식은 기기에 기억됨)','정산 항목에 "묶음" 칸 추가 — 음료·디저트를 "카페"로 묶는 식으로 간단히 보기에서 합쳐서 표시. 비워두면 "보겜 콜라·보겜 아이스티"처럼 앞 단어가 같은 항목끼리 자동으로 묶임','📋 텍스트로 정산 입력 — 영수증 메모·예전 정산 문구를 대충 붙여넣으면 항목·금액·사람을 알아서 정리 (88200 / 88,200원 / 8.5=8,500원 / 2만, "두개·2잔·x2" 수량, "전원·○○ 빼고", 괄호 속 이름, [카페] 같은 묶음 줄). 기존 항목 뒤에 추가하거나 통째로 바꾸기 선택','✏️ 저장된 정산 수정 — 정산 목록·보기 화면의 "수정"으로 계산기에 다시 불러와서 고친 뒤 저장 (운영진 또는 정산을 만든 사람)']},
   {version:'v4.21.0',date:'2026.12.01',items:['📥 벙 가져오기 (벙 관리 탭 → 가져오기) — 카톡·소모임의 벙 공지나 참석 명단을 복사해서 붙여넣으면 날짜·시간·장소·벙주·참석자를 알아서 찾아서 등록. 오타가 난 이름(예: 박서쥰 → 박서준)도 비슷한 회원으로 찾아주고, "불참" 아래 적힌 이름은 빼고, 처음 보는 닉네임은 누구인지 한 번 골라주면 별명으로 기억해서 다음부터 자동 인식','카톡 단톡방 "대화 내보내기" 파일(휴대폰·PC·아이폰·맥 형식)을 올리면 그 안의 벙 공지·명단을 날짜별로 찾아 한꺼번에 등록 (명단 이어쓰기는 가장 많이 채워진 마지막 명단 사용, 이미 있는 벙은 참석자만 합치기)','소모임처럼 복사가 안 되는 앱은 스크린샷으로 — 휴대폰 기본 글자 인식(아이폰 "텍스트 인식", 갤럭시 "텍스트 추출")으로 복사해 붙여넣거나, 앱에서 캡처 이미지를 골라 바로 글자 인식 (여러 장 가능, 다크 모드 캡처도 지원)','🙋 갈게요 — 예정된 벙에 회원이 직접 "갈게요"를 누르면 참석 예정자로 표시, 운영진은 "갈게요 N명 → 참석자로" 한 번에 반영','✅ 출석 코드 — 벙 당일 벙주·운영진이 4자리 코드를 열면 회원들이 자기 폰에서 코드를 입력해 스스로 출석 체크 (코드 화면에 출석한 사람이 실시간으로 뜸, 끝나면 코드 닫기)','🔒 회원 전용 보호 (회원 명단 탭 → 접근 보호) — 프로필이 연결된 회원만 앱을 쓸 수 있게 하는 보안 규칙 추가. 처음 온 사람은 명단에서 이름을 골라 연결 요청 → 운영진이 승인하면 화면이 자동으로 열림. 회원 목록은 운영진이 앱을 열 때 자동으로 맞춰지고, 한꺼번에 여러 명이 빠지는 실수는 막아둠 (Firebase 콘솔에 규칙을 붙여넣어야 켜짐)','🎁 나의 연말 결산 카드 — 올해 몇 번 왔는지, 출석 순위, 제일 많이 만난 사람, 최애 장소, 받은 상, "나의 KIKU 타입"을 카드 한 장으로. 이미지(1080×1920)로 저장·공유 가능 (프로필·명예의 전당에서)','🎲 노래방 도우미 (놀이터) — 오늘 참가자로 부를 순서 정하기, 룰렛으로 한 명 뽑기, 팀 나누기, "오늘 뭐 부르지?" 곡 뽑기(부를 사람까지 같이 뽑기)','🎤 애창곡(18번) — 내 프로필 수정에서 최대 10곡 등록, 프로필에 표시되고 노래방 도우미 곡 뽑기와 인트로 퀴즈에 사용','🎧 노래 인트로 퀴즈 (놀이터) — 유튜브 링크가 있는 추천곡·애창곡 앞부분을 1~10초만 듣고 맞히기. 혼자 풀기(4지선다, 짧게 들을수록 고득점, 퀴즈 명예의 전당)와 다같이 모드(정답 공개 + 맞힌 사람 점수) 지원, 재생이 막힌 영상은 자동으로 다른 곡으로 교체','📲 홈 화면에 앱으로 설치 (위쪽 "앱 설치") — 주소창 없이 앱처럼 열리고 인터넷이 잠깐 끊겨도 화면이 열림. 아이폰·안드로이드·카톡 브라우저별 설치 방법 안내','📅 캘린더 추가 — 예정 벙을 구글 캘린더에 바로 추가하거나 파일로 받아 아이폰·삼성 캘린더에 추가 (2시간 전 알림 포함), 다가오는 벙을 한 번에 받기도 가능','[버그 수정] 내 프로필을 저장해도 보고 있던 프로필 화면이 바로 바뀌지 않던 문제 수정']},
@@ -6445,11 +6448,1482 @@ function renderUpdates() {
     <div style="font-size:13px;color:var(--text);line-height:1.8">${u.items.map(i=>`• ${i}`).join('<br>')}</div></div>`).join('');
 }
 
+// ══ 키쿠위키 ═══════════════════════════════════════════════════════════
+// 나무위키처럼 회원 누구나 문서를 만들고 고치는 KIKU 백과사전. 문법 해석은 kiku-wiki.js.
+// 저장 구조 (Firestore, 회원 전용 보안 규칙이 그대로 적용됨)
+//  wikiPages/{w_문서이름}     현재 판: title, hid, text, rev, size, categories, links, includes, redirect, protect, deleted, created*/updated*, summary
+//  wikiRevs/{hid_판번호}       모든 판 기록: hid, title, rev, text, size, delta, summary, action(create·edit·revert·move·delete·restore), by, byUid, at
+//  wikiThreads/{id}            토론 주제: hid, title, topic, status(open·closed), createdBy*, lastAt, count
+//  wikiComments/{스레드_번호}  토론 댓글: threadId, num, text, by, byUid, at, hidden
+// hid(문서 고유번호)는 문서 이름을 바꿔도(이동) 그대로라서 역사·토론이 같이 따라감.
+// 저장은 트랜잭션으로 "내가 고치기 시작한 판 번호"를 확인해서, 그새 다른 사람이 저장했으면 편집 충돌로 알려줌.
+const WIKI_HOME = '키쿠위키:대문';
+const WIKI_HELP = '키쿠위키:문법 도움말';
+const WIKI_MAX_TEXT = 100000;
+const WIKI_ACTIONS = ['home', 'w', 'edit', 'history', 'rev', 'diff', 'backlinks', 'discuss', 'thread', 'search', 'recent', 'recentdisc', 'special'];
+let wikiPages = new Map();      // 제목 → 문서 (삭제된 문서도 역사를 위해 남아 있음)
+let wikiReady = false, wikiLoadError = null, wikiDrawnReady = false;
+let wikiUnsubs = [];
+let wikiThreads = [];
+let wikiRoute = { a: 'home', args: [] };
+let wikiCurrentHash = 'wiki';
+let wikiEdit = null;            // 편집 중인 상태
+let wikiCommentUnsub = null;
+let wikiRenderTok = 0;
+let wikiPendingAnchor = '', wikiPendingSecEdit = null;
+let wikiSearchQ = '';
+let wikiLastData = null, wikiLastSig = '';
+let _wikiAliasMap = null, _wikiAliasMembers = null;
+const _wikiPlainCache = new Map();
+let _wikiConflict = null, _wikiHist = null, _wikiRecent = [], wikiRecentFilterKey = 'all', _wikiDraftTimer = null;
+
+const WIKI_DEFAULT_HOME = `{{{+1 '''KIKU 사람들이 함께 만드는 우리만의 백과사전'''}}}
+회원, 벙, 노래, 사건사고… 우리 모임의 모든 것을 기록해요. 누구나 문서를 만들고 고칠 수 있어요!
+
+== 둘러보기 ==
+ * [[KIKU]] — 우리 모임 소개
+ * [[:분류:회원]] — 회원 문서 모음
+ * [[:분류:벙]] — 벙 기록
+ * [[:분류:노래]] — KIKU 명곡들
+ * [[키쿠위키:문법 도움말]] — 문서 쓰는 법
+
+== 최근 벙 ==
+[최근벙(5)]`;
+
+const WIKI_HELP_TEXT = `{{{+1 키쿠위키 문서를 쓰는 법이에요.}}}
+키쿠위키는 나무위키의 문법(나무마크)을 거의 그대로 따라요. 편집 화면 위쪽 버튼을 눌러도 자동으로 넣어줘요.
+[목차]
+
+== 문단 ==
+{{{== 큰 제목 ==
+=== 작은 제목 ===
+==# 처음부터 접혀 있는 제목 #==}}}
+ * 등호(=)가 많을수록 작은 제목이에요. 번호(1. 1.1.)와 목차는 자동으로 붙어요.
+ * 제목을 누르면 그 문단을 접었다 펼 수 있고, 제목 오른쪽 [편집]을 누르면 그 문단만 고칠 수 있어요.
+
+== 글자 모양 ==
+||<:> '''문법''' ||<:> '''결과''' ||
+|| {{{'''굵게'''}}} || '''굵게''' ||
+|| {{{''기울임''}}} || ''기울임'' ||
+|| {{{__밑줄__}}} || __밑줄__ ||
+|| {{{~~취소선~~}}} / {{{--취소선--}}} || ~~취소선~~ ||
+|| {{{^^위첨자^^}}} / {{{,,아래첨자,,}}} || 위^^첨자^^ 아래,,첨자,, ||
+|| {{{{{{+2 큰 글씨}}}}}} (+1~+5, -1~-5) || {{{+2 큰 글씨}}} ||
+|| {{{{{{#ff0000 빨간 글씨}}}}}} / {{{{{{#red 빨강}}}}}} || {{{#ff0000 빨간 글씨}}} ||
+|| {{{{{{#red,#ffaaaa 글씨}}}}}} || {{{#red,#ffaaaa 밝은 화면·어두운 화면 색 따로}}} ||
+|| {{{{{{'''문법''' 무시}}}}}} || {{{'''문법''' 무시}}} ||
+|| {{{\\'''}}} (기호 앞에 역슬래시) || \\''' 기호가 그대로 ||
+
+== 링크 ==
+||<:> '''문법''' ||<:> '''설명''' ||
+|| {{{[[문서 이름]]}}} || 다른 문서로 가는 링크. 아직 없는 문서는 빨간색으로 보이고, 누르면 바로 새 문서를 쓸 수 있어요 ||
+|| {{{[[문서 이름|보이는 글]]}}} || 링크 글자를 다르게 ||
+|| {{{[[문서 이름#s-2]]}}} / {{{[[#개요]]}}} || 그 문서의 2번 문단 / 이 문서의 '개요' 문단으로 ||
+|| {{{[[https://youtube.com|유튜브]]}}} || 바깥 사이트 링크 (주소만 써도 자동으로 링크돼요) ||
+|| {{{[[/하위]]}}} / {{{[[../]]}}} || 하위 문서(지금문서/하위) / 상위 문서 ||
+|| {{{[[분류:회원]]}}} || 이 문서를 '회원' 분류에 넣기 (문서 위쪽에 표시돼요) ||
+|| {{{[[:분류:회원]]}}} || 분류 문서로 가는 링크 ||
+|| {{{[[파일:사진주소|width=300&align=center]]}}} || 사진 넣기. 편집 화면의 사진 버튼으로 올리면 자동으로 들어가요 ||
+
+== 각주 ==
+{{{문장 끝에 각주를 달아요.[* 각주 내용은 문서 아래에 모여요.] 이름 붙은 각주[*A 이름은 A] 같은 각주 다시 쓰기[*A]}}}
+문장 끝에 각주를 달아요.[* 각주 내용은 문서 아래에 모여요.] 이름 붙은 각주[*A 이름은 A] 같은 각주 다시 쓰기[*A]
+ * 각주 번호를 누르면 내용이 바로 떠요. {{{[각주]}}}를 쓰면 그 자리에 지금까지의 각주를 모아 보여줘요.
+[각주]
+
+== 목록과 인용 ==
+{{{ * 점 목록
+  * 두 칸 띄우면 안쪽 목록
+ 1. 번호 목록
+ 1. 번호는 자동으로 늘어나요
+> 인용문
+> > 겹친 인용문
+----  ← 하이픈 4개는 가로줄}}}
+ * 점 목록
+  * 두 칸 띄우면 안쪽 목록
+ 1. 번호 목록
+ 1. 번호는 자동으로 늘어나요
+> 인용문
+> > 겹친 인용문
+----
+
+== 표 ==
+{{{||<-2><:> 가운데 · 두 칸 합치기 ||
+||<|2> 세로 두 칸 || 오른쪽 위 ||
+|| 오른쪽 아래 ||
+||<#ffeeaa> 노란 배경 || 칸 ||}}}
+||<-2><:> 가운데 · 두 칸 합치기 ||
+||<|2> 세로 두 칸 || 오른쪽 위 ||
+|| 오른쪽 아래 ||
+||<#ffeeaa> 노란 배경 || 칸 ||
+ * 칸 옵션: {{{<-숫자>}}} 가로 합치기, {{{<|숫자>}}} 세로 합치기, {{{<(>}}} {{{<:>}}} {{{<)>}}} 왼쪽·가운데·오른쪽, {{{<#색>}}} 또는 {{{<bgcolor=#색>}}} 배경, {{{<color=#색>}}} 글자색, {{{<width=100>}}}
+ * 표 옵션(아무 칸에나): {{{<tablewidth=100%>}}} {{{<tablealign=center>}}} {{{<tablebgcolor=#색>}}} {{{<tablebordercolor=#색>}}}, 줄 옵션 {{{<rowbgcolor=#색>}}}
+ * 칸 안 글자 앞뒤 띄어쓰기로도 정렬돼요: {{{|| 가운데 ||}}} {{{|| 오른쪽||}}} {{{||왼쪽 ||}}}
+ * 첫 줄을 {{{|표 제목| 내용 || 내용 ||}}}처럼 쓰면 표 제목이 붙어요.
+
+== 접기와 상자 ==
+{{{{{{#!folding [ 펼치기 · 접기 ]
+숨겨둘 내용
+}}}}}}
+{{{#!folding [ 펼치기 · 접기 ]
+숨겨둔 내용이에요. '''문법'''도 그대로 쓸 수 있어요.
+}}}
+{{{{{{#!wiki style="border:2px solid #f9c; border-radius:8px; padding:8px"
+꾸민 상자
+}}}}}}
+{{{#!wiki style="border:2px solid #f9c; border-radius:8px; padding:8px"
+꾸민 상자 (style에는 색·테두리·여백·정렬 같은 꾸미기만 쓸 수 있어요)
+}}}
+ * 여러 줄을 {{{{{{ }}}}}}로 감싸면 문법이 적용되지 않는 코드 상자가 돼요.
+
+== 매크로 ==
+||<:> '''문법''' ||<:> '''결과''' ||
+|| {{{[목차]}}} || 문단 목차 (문단이 2개 이상이면 자동으로도 나와요) ||
+|| {{{[각주]}}} || 각주 모아 보기 ||
+|| {{{[br]}}} || 줄바꿈 ||
+|| {{{[date]}}} || [date] ||
+|| {{{[age(2000-01-01)]}}} || 만 나이: [age(2000-01-01)] ||
+|| {{{[dday(2026-01-01)]}}} || 그날부터 지난 날 수: [dday(2026-01-01)] (남은 날은 -로 나와요) ||
+|| {{{[youtube(영상 주소)]}}} || 유튜브 영상 넣기 ({{{[youtube(주소, start=30)]}}}처럼 시작 초 지정) ||
+|| {{{[ruby(漢字, ruby=かんじ)]}}} || [ruby(漢字, ruby=かんじ)] ||
+|| {{{[anchor(이름)]}}} || {{{[[#이름]]}}}으로 갈 수 있는 책갈피 ||
+|| {{{[include(틀:이름, 인자=값)]}}} || 틀 넣기 (아래 '틀' 참고) ||
+|| {{{[pagecount]}}} || 지금 문서 수: [pagecount] ||
+
+== 키쿠 전용 매크로 ==
+||<:> '''문법''' ||<:> '''설명''' ||
+|| {{{[회원정보(이름)]}}} || 회원 명단·벙 기록으로 자동으로 채워지는 정보 상자 (가입일, 참석 횟수, 애창곡 등) ||
+|| {{{[벙(2026-11-28)]}}} / {{{[벙(2026-11)]}}} || 그날(그달)의 벙과 참석자 목록 ||
+|| {{{[최근벙(5)]}}} || 최근에 열린 벙 5개 ||
+|| {{{[회원목록]}}} || 전체 회원 문서 링크 (빨간 이름은 아직 문서가 없는 회원) ||
+
+== 틀 ==
+"틀:"로 시작하는 문서는 다른 문서에 끼워 넣는 틀이에요. 틀 안에 {{{@인자@}}} 또는 {{{@인자=기본값@}}}을 써두고, 문서에서 {{{[include(틀:이름, 인자=값)]}}}으로 불러와요. 틀에 쓴 분류는 불러온 문서에도 붙어요.
+
+== 넘겨주기 · 하위 문서 · 주석 ==
+ * 문서 첫 줄에 {{{#redirect 문서 이름}}} (또는 {{{#넘겨주기 문서 이름}}})을 쓰면 그 문서로 자동으로 넘어가요. 별명 문서를 만들 때 좋아요.
+ * 회원 별명으로 검색하거나 링크해도 그 회원 문서로 자동으로 넘어가요.
+ * {{{상위/하위}}}처럼 이름에 /를 넣으면 하위 문서가 되고, 위쪽에 상위 문서 링크가 생겨요.
+ * 줄 맨 앞에 {{{##}}}를 쓰면 화면에 안 보이는 메모(주석)가 돼요.
+ * 엔터 한 번이 줄바꿈 한 번이에요.
+
+== 문서 기능 ==
+ * '''역사''': 모든 판이 남아요. 두 판을 골라 '''비교'''하거나 예전 판으로 '''되돌리기'''할 수 있어요.
+ * '''토론''': 문서마다 주제를 열고 댓글로 이야기해요. 댓글에 #2처럼 쓰면 2번 댓글로 가는 링크가 돼요.
+ * '''역링크''': 이 문서를 링크하거나 틀로 쓰는 문서 목록이에요.
+ * '''최근 변경''' / '''최근 토론''': 위키 전체에서 방금 바뀐 것들.
+ * '''특수 기능''': 모든 문서, 분류 목록, 작성이 필요한 문서(빨간 링크), 고립된 문서, 분류 안 된 문서, 오래된·짧은·긴 문서, 회원 문서 현황, 내 기여 등.
+ * 편집하는 사이 다른 사람이 먼저 저장하면 '''편집 충돌''' 안내가 떠서 서로의 글이 덮어써지지 않아요. 쓰던 글은 기기에 임시 저장돼요.
+ * 운영진은 문서를 '''보호'''(운영진만 편집)할 수 있어요. 문서 삭제는 만든 사람과 운영진만 할 수 있고, 지워도 역사에서 되살릴 수 있어요.
+
+== 함께 지킬 것 ==
+ * 장난스러운 문서도 좋지만, 본인이 싫어할 만한 내용이나 개인정보(연락처, 사는 곳 등)는 쓰지 말아주세요.
+ * 다른 사람이 쓴 내용을 크게 지울 때는 편집 요약에 이유를 남기거나 토론을 열어주세요.`;
+
+const WIKI_TEMPLATES = [
+  { key: 'basic', label: '일반 문서', text: t => `[목차]\n\n== 개요 ==\n'''${t}'''은(는) \n\n== 상세 ==\n\n== 여담 ==\n * \n` },
+  { key: 'member', label: '회원 문서', text: t => `[회원정보(${t})]\n[목차]\n\n== 개요 ==\nKIKU의 회원.\n\n== 특징 ==\n * \n\n== 애창곡 ==\n * \n\n== 어록 ==\n> \n\n== 여담 ==\n * \n\n[[분류:회원]]` },
+  { key: 'bung', label: '벙(모임) 문서', text: t => { const d = (t.match(/\d{4}-\d{2}-\d{2}/) || [todayStr()])[0]; return `[목차]\n\n== 개요 ==\n${d}에 열린 KIKU의 벙.\n\n== 참석자 ==\n[벙(${d})]\n\n== 있었던 일 ==\n * \n\n== 부른 노래 ==\n||<:> 순서 ||<:> 노래 ||<:> 부른 사람 ||\n|| 1 || || ||\n\n[[분류:벙]]`; } },
+  { key: 'song', label: '노래 문서', text: t => `[목차]\n\n== 개요 ==\n'''${t}''' — (가수)\n\n[youtube(영상 주소)]\n\n== KIKU에서 ==\n * 처음 부른 사람: \n * 명장면: \n\n[[분류:노래]]` },
+  { key: 'template', label: '틀', text: t => `||<tablewidth=100%><tablebordercolor=#c9a0dc><:><#f3e8fa> '''@제목=제목@''' ||\n|| @내용@ ||\n## 쓰는 법: [include(${t}, 제목=..., 내용=...)]` },
+  { key: 'empty', label: '빈 문서', text: () => '' },
+];
+const WIKI_TOOLS = [
+  ['bold', 'bold', '굵게 (Ctrl+B)'], ['italic', 'italic', '기울임 (Ctrl+I)'], ['underline', 'underline', '밑줄'], ['strike', 'strikethrough', '취소선'],
+  ['heading', 'heading', '문단 제목'], ['link', 'link', '문서 링크'], ['ext', 'world', '바깥 링크'], ['fn', 'superscript', '각주'],
+  ['list', 'list', '목록'], ['quote', 'quote', '인용'], ['table', 'table', '표'], ['fold', 'fold', '접기'], ['color', 'palette', '글자색'],
+  ['big', 'text-size', '큰 글씨'], ['img', 'photo', '사진 올리기'], ['yt', 'brand-youtube', '유튜브'], ['member', 'id-badge-2', '회원정보 상자'],
+  ['include', 'template', '틀 넣기'], ['cat', 'tag', '분류'],
+];
+const WIKI_SPECIALS = [
+  ['all', '📚', '모든 문서', '위키의 모든 문서를 가나다순으로'],
+  ['cats', '🗂️', '분류 목록', '분류마다 문서가 몇 개인지'],
+  ['wanted', '🔴', '작성이 필요한 문서', '링크는 있는데 아직 없는 문서 (빨간 링크)'],
+  ['orphan', '🏝️', '고립된 문서', '다른 문서에서 링크하지 않는 문서'],
+  ['uncat', '🏷️', '분류되지 않은 문서', '분류가 하나도 없는 문서'],
+  ['old', '🕸️', '오래된 문서', '오랫동안 안 바뀐 문서'],
+  ['short', '📏', '짧은 문서', '내용이 짧은 문서 (살 붙이기 좋아요)'],
+  ['long', '📜', '긴 문서', '내용이 긴 문서'],
+  ['members', '🙋', '회원 문서 현황', '회원마다 문서가 있는지'],
+  ['templates', '🧩', '틀 목록', '다른 문서에 끼워 넣는 틀'],
+  ['redirects', '↪️', '넘겨주기 목록', '다른 문서로 넘겨주는 문서'],
+  ['mine', '✍️', '내 기여', '내가 편집한 기록'],
+  ['random', '🎲', '랜덤 문서', '아무 문서나 하나'],
+  ['help', '❓', '문법 도움말', '문서 쓰는 법'],
+];
+
+// ── 기본 도우미 ──
+function wikiDocId(title) { return 'w_' + encodeURIComponent(title); }
+function wikiNewHid() { return 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+function wikiGet(title) { const p = wikiPages.get(title); return p && !p.deleted ? p : null; }
+// 회원 이름·별명으로 들어오면 그 회원 문서로 (예: [[별명]] → 회원 이름 문서)
+function wikiAliasTarget(title) {
+  if (!title || wikiGet(title)) return '';
+  if (_wikiAliasMembers !== members || !_wikiAliasMap) {
+    _wikiAliasMap = new Map();
+    _wikiAliasMembers = members;
+    members.forEach(m => { if (m.name) [m.name, ...memberAliases(m)].forEach(a => { const k = normName(a); if (k && !_wikiAliasMap.has(k)) _wikiAliasMap.set(k, m.name); }); });
+  }
+  const name = _wikiAliasMap.get(normName(title));
+  return name && name !== title && wikiGet(name) ? name : '';
+}
+function wikiExists(title) { return title === WIKI_HELP || !!wikiGet(title) || !!wikiAliasTarget(title); }
+function wikiCountPages() { let n = 0; wikiPages.forEach(p => { if (!p.deleted && !p.redirect) n++; }); return n; }
+function wikiParseOpts(cur, extra = {}) {
+  return { cur, exists: wikiExists, getText: t => (wikiGet(t)?.text ?? null), macro: wikiMacro, pageCount: wikiCountPages, now: new Date(), ...extra };
+}
+function wikiTs(ts) { return ts?.seconds ? new Date(ts.seconds * 1000) : null; }
+function wikiTime(ts) {
+  const d = wikiTs(ts);
+  if (!d) return '방금';
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function wikiAgoMs(ms) {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return '방금';
+  if (s < 3600) return Math.floor(s / 60) + '분 전';
+  if (s < 86400) return Math.floor(s / 3600) + '시간 전';
+  if (s < 86400 * 7) return Math.floor(s / 86400) + '일 전';
+  return formatDate(new Date(ms));
+}
+function wikiAgo(ts) { const d = wikiTs(ts); return d ? wikiAgoMs(d.getTime()) : '방금'; }
+function wikiTitleHtml(t) { const ns = wikiNs(t); return ns ? `<span class="wk-ns">${esc(ns)}:</span>${esc(t.slice(ns.length + 1))}` : esc(t); }
+function wikiLinkHtml(t, label) {
+  const ok = wikiExists(t);
+  return `<a class="wk-link${ok ? '' : ' wk-red'}" href="#wiki/w/${encodeURIComponent(t)}" data-wl="${esc(t)}">${label != null ? label : esc(t)}</a>`;
+}
+function wikiNavJs(a, args = []) { return `wikiNav('${a}',[${args.map(x => jsArg(x)).join(',')}])`; }
+function wikiA(a, args, label, cls = '') { return `<a href="#" class="${cls}" onclick="event.preventDefault();${wikiNavJs(a, args)}">${label}</a>`; }
+function wikiHidTitle(hid) { for (const p of wikiPages.values()) if (p.hid === hid) return p.title; return ''; }
+function wikiThreadsFor(title) { const p = wikiPages.get(title); return p?.hid ? wikiThreads.filter(t => t.hid === p.hid) : []; }
+const wikiKo = (a, b) => a.localeCompare(b, 'ko');
+
+// ── 키쿠 전용 매크로 ([회원정보(이름)], [벙(날짜)], [최근벙(n)], [회원목록]) ──
+function wikiMacro(name, arg, cur, inl, addLink) {
+  const k = name.toLowerCase();
+  if (k === '회원정보') return arg == null ? null : wikiMemberBox(arg.trim());
+  if (k === '벙') return arg == null ? null : wikiBungList(arg.trim(), addLink);
+  if (k === '최근벙') return wikiBungItems(heldBungsSorted().slice(-Math.min(Math.max(parseInt(arg, 10) || 5, 1), 30)).reverse(), addLink);
+  if (k === '회원목록') {
+    const list = sortMembersByName(members.filter(m => m.name));
+    list.forEach(m => addLink(m.name));
+    return `<span class="wk-chips">${list.map(m => wikiLinkHtml(m.name)).join('')}</span>`;
+  }
+  return null;
+}
+function wikiMemberBox(q) {
+  const r = resolveMemberInput(q), m = r.member;
+  if (!m) return `<div class="wk-err">[회원정보: "${esc(q)}" 회원을 찾을 수 없어요${r.candidates ? ' — ' + r.candidates.map(c => esc(c.name)).join(', ') + ' 중 하나로 써주세요' : ''}]</div>`;
+  const held = heldBungsSorted();
+  const att = held.filter(b => (b.attendees || []).includes(m.id));
+  const hosted = held.filter(b => b.hostId === m.id).length;
+  const days = m.joinDate ? daysBetween(parseDateStr(m.joinDate), parseDateStr(todayStr())) : null;
+  const songs = (m.signatureSongs || []).slice(0, 3);
+  let achv = 0;
+  try { achv = getAchievements(m).filter(a => a.unlocked).length; } catch (e) {}
+  const row = (k2, v) => v ? `<tr><th>${k2}</th><td>${v}</td></tr>` : '';
+  return `<div class="wk-infobox">
+    <div class="wk-ib-title">${esc(m.name)}</div>
+    <div class="wk-ib-photo">${m.photoURL ? `<img ${imgSrcAttr(m.photoURL)} alt="">` : `<div class="wk-ib-avatar">${esc([...(m.name || '?')][0])}</div>`}</div>
+    <table>${row('별명', memberAliases(m).map(esc).join(', '))}
+      ${row('가입', m.joinDate ? `${formatDate(m.joinDate)}${days != null ? ` <small>(${days}일째)</small>` : ''}` : '')}
+      ${row('벙 참석', `${att.length}회${att.length ? ` <small>(마지막 ${formatDate(att[att.length - 1].date)})</small>` : ''}`)}
+      ${row('벙주', hosted ? hosted + '회' : '')}
+      ${row('최애 가수', esc(m.favArtist || ''))}
+      ${row('애창곡', songs.map(s => esc(s.song) + (s.artist ? ` <small>- ${esc(s.artist)}</small>` : '')).join('<br>'))}
+      ${row('업적', achv ? `🏅 ${achv}개` : '')}</table>
+    <div class="wk-ib-foot"><a href="#" data-profile="${esc(m.id)}">회원 프로필 보기 →</a></div>
+  </div>`;
+}
+function wikiBungItems(list, addLink) {
+  if (!list.length) return '<div class="wk-err">[해당하는 벙이 없어요]</div>';
+  return `<ul class="wk-list wk-bungs">${list.map(b => {
+    const names = (b.attendees || []).map(id => members.find(m => m.id === id)?.name).filter(Boolean);
+    names.forEach(addLink);
+    const host = members.find(m => m.id === b.hostId)?.name;
+    return `<li><b>${formatDate(b.date)}</b> ${esc(b.name || '')}${b.place ? ` <small>📍${esc(b.place)}</small>` : ''}${host ? ` <small>벙주 ${esc(host)}</small>` : ''}<br><span class="wk-chips">${names.map(n => wikiLinkHtml(n)).join('') || '<small>참석자 기록 없음</small>'}</span></li>`;
+  }).join('')}</ul>`;
+}
+function wikiBungList(arg, addLink) {
+  if (!/^\d{4}-\d{2}(-\d{2})?$/.test(arg)) return '<div class="wk-err">[벙: 날짜는 2026-11-28 또는 2026-11 처럼 써주세요]</div>';
+  return wikiBungItems(bungs.filter(b => b.date && b.date.startsWith(arg)).sort((a, b) => a.date.localeCompare(b.date)), addLink);
+}
+
+// ── 데이터 (위키 탭을 처음 열 때부터 실시간 구독) ──
+function ensureWiki() {
+  if (wikiUnsubs.length && wikiUnsubs.every(u => unsubscribers.includes(u))) return;
+  wikiUnsubs.forEach(u => { try { u(); } catch (e) {} });
+  wikiReady = false;
+  const pu = onSnapshot(collection(db, 'wikiPages'), snap => {
+    const m = new Map();
+    snap.docs.forEach(d => { const p = { id: d.id, ...d.data() }; if (p.title) m.set(p.title, p); });
+    wikiPages = m;
+    wikiReady = true;
+    wikiLoadError = null;
+    wikiOnData('pages');
+  }, e => { wikiReady = true; wikiLoadError = e; if (!handleAccessDenied(e)) wikiOnData('pages'); });
+  const tu = onSnapshot(collection(db, 'wikiThreads'), snap => {
+    wikiThreads = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    wikiOnData('threads');
+  }, () => {});
+  wikiUnsubs = [pu, tu];
+  unsubscribers.push(pu, tu);
+}
+function wikiSigOf(r) {
+  const t = normTitle(r.args[0] || '');
+  const p = wikiPages.get(t);
+  const open = wikiThreadsFor(t).filter(x => x.status !== 'closed').length;
+  return p ? `${p.rev}|${p.deleted ? 1 : 0}|${p.protect || ''}|${p.redirect || ''}|${open}` : 'none|' + wikiPages.size;
+}
+// 데이터가 바뀌면: 읽는 화면만 다시 그림 (편집·역사처럼 따로 불러온 화면은 그대로)
+function wikiOnData(kind) {
+  if (currentTab !== 'wiki') return;
+  const a = wikiRoute.a;
+  if (!wikiDrawnReady) { wikiRender(); return; }
+  if (a === 'edit' || a === 'history' || a === 'rev' || a === 'diff' || a === 'recent' || (a === 'special' && wikiRoute.args[0] === 'mine')) return;
+  if (a === 'thread') { if (kind === 'threads') wikiRenderThreadHead(); return; }
+  if (a === 'w' && wikiSigOf(wikiRoute) === wikiLastSig) return;
+  wikiRender();
+}
+function wikiOnAppData() {
+  if (!wikiReady || !wikiLastData || (wikiLastData.members === members && wikiLastData.bungs === bungs)) return;
+  if (['home', 'w', 'special'].includes(wikiRoute.a) && wikiRoute.args[0] !== 'mine') wikiRender();
+  else wikiLastData = { members, bungs };
+}
+
+// ── 주소 · 이동 ──
+// #wiki (대문), #wiki/w/문서, #wiki/edit/문서[/문단], #wiki/history/문서, #wiki/rev/문서/판, #wiki/diff/문서/판/판,
+// #wiki/backlinks/문서, #wiki/discuss/문서, #wiki/thread/ID, #wiki/search/검색어, #wiki/recent, #wiki/recentdisc, #wiki/special[/이름]
+function wikiHash(r) { return r.a === 'home' ? 'wiki' : 'wiki/' + [r.a, ...(r.args || [])].map(x => encodeURIComponent(String(x))).join('/'); }
+function wikiParseHash(raw) {
+  if (!raw || !raw.startsWith('wiki/')) return { a: 'home', args: [] };
+  const seg = raw.slice(5).split('/').map(x => { try { return decodeURIComponent(x); } catch (e) { return x; } });
+  const a = seg.shift() || 'home';
+  return WIKI_ACTIONS.includes(a) ? { a, args: seg } : { a: 'home', args: [] };
+}
+function wikiReplaceHash(r) {
+  wikiRoute = r;
+  wikiCurrentHash = wikiHash(r);
+  try { history.replaceState({ tab: 'wiki' }, '', '#' + wikiCurrentHash); } catch (e) {}
+}
+function wikiOnTab() {
+  ensureWiki();
+  const raw = location.hash.slice(1);
+  wikiCurrentHash = raw.startsWith('wiki') ? raw : 'wiki';
+  wikiRoute = wikiParseHash(wikiCurrentHash);
+  wikiRender();
+}
+function wikiLeaveOk() {
+  if (!wikiEdit || !wikiEdit.dirty) return true;
+  if (!confirm('편집 중인 글이 있어요. 나갈까요?\n(쓰던 글은 이 기기에 임시 저장돼서 다시 편집하면 불러올 수 있어요)')) return false;
+  const ta = document.getElementById('wk-text');
+  if (ta) wikiSaveDraft(ta.value);
+  wikiEdit.dirty = false;
+  return true;
+}
+window.wikiNav = function(a, args = [], opts = {}) {
+  if (!wikiLeaveOk()) return;
+  const r = { a: WIKI_ACTIONS.includes(a) ? a : 'home', args: (args || []).map(x => String(x ?? '')) };
+  while (r.args.length && r.args[r.args.length - 1] === '') r.args.pop();
+  const h = wikiHash(r);
+  if (currentTab !== 'wiki') { switchTab('wiki', { wikiHash: h }); return; }
+  try { history[opts.replace ? 'replaceState' : 'pushState']({ tab: 'wiki' }, '', '#' + h); } catch (e) {}
+  wikiCurrentHash = h;
+  wikiRoute = r;
+  wikiRender();
+  if (!opts.keepScroll) window.scrollTo(0, 0);
+};
+window.wikiOpen = function(title) { wikiNav('w', [title]); };
+window.addEventListener('beforeunload', e => { if (wikiEdit?.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+// ── 그리기 ──
+function wikiTopBarHtml() {
+  return `<div class="wk-top">
+    <a class="wk-logo" href="#wiki" onclick="event.preventDefault();wikiNav('home')"><span>📖</span> 키쿠위키</a>
+    <div class="wk-search"><i class="ti ti-search"></i><input id="wk-q" type="search" placeholder="문서 검색 (초성 검색 OK)" autocomplete="off" enterkeyhint="search" oninput="wikiSuggest()" onfocus="wikiSuggest()" onblur="setTimeout(wikiHideSuggest,150)" onkeydown="wikiSearchKey(event)"><div id="wk-ac" class="wk-ac"></div></div>
+    <div class="wk-menu">
+      <button class="btn btn-sm" onclick="wikiNav('recent')" title="최근 변경"><i class="ti ti-clock"></i><span>최근 변경</span></button>
+      <button class="btn btn-sm" onclick="wikiNav('recentdisc')" title="최근 토론"><i class="ti ti-messages"></i><span>최근 토론</span></button>
+      <button class="btn btn-sm" onclick="wikiNav('special')" title="특수 기능"><i class="ti ti-list-details"></i><span>특수 기능</span></button>
+      <button class="btn btn-sm" onclick="wikiRandom()" title="랜덤 문서"><i class="ti ti-arrows-shuffle"></i><span>랜덤</span></button>
+      <button class="btn btn-sm btn-primary" onclick="wikiNewDoc()" title="새 문서"><i class="ti ti-plus"></i><span>새 문서</span></button>
+    </div>
+  </div>`;
+}
+function wikiRender() {
+  const el = document.getElementById('wiki-content');
+  if (!el) return;
+  if (!el.querySelector('.wk-top')) el.innerHTML = wikiTopBarHtml() + '<div id="wk-main" class="wk-main"></div>';
+  const main = document.getElementById('wk-main');
+  const r = wikiRoute;
+  if (r.a !== 'edit') wikiEdit = null;
+  if (r.a !== 'thread' && wikiCommentUnsub) { wikiCommentUnsub(); wikiCommentUnsub = null; }
+  document.querySelectorAll('.wk-fn-pop').forEach(x => x.remove());
+  wikiDrawnReady = wikiReady;
+  wikiLastData = { members, bungs };
+  const tok = ++wikiRenderTok;
+  let html;
+  if (!wikiReady) html = '<div class="wk-loading"><i class="ti ti-loader-2"></i> 키쿠위키를 불러오는 중...</div>';
+  else if (wikiLoadError && !wikiPages.size) html = `<div class="wk-page"><div class="wk-note">위키를 불러오지 못했어요: ${esc(wikiLoadError.message || wikiLoadError)}</div></div>`;
+  else {
+    try { html = wikiViewHtml(r); }
+    catch (e) { console.error(e); html = `<div class="wk-page"><div class="wk-note">화면을 그리는 중 오류가 났어요: ${esc(e.message)}</div></div>`; }
+  }
+  if (wikiRoute.a === 'w') wikiLastSig = wikiSigOf(wikiRoute);
+  main.innerHTML = html;
+  wikiAfterRender(wikiRoute, tok);
+}
+function wikiViewHtml(r) {
+  const t = normTitle(r.args[0] || '');
+  switch (r.a) {
+    case 'home': return wikiHomeHtml();
+    case 'w': return wikiDocHtml(t || WIKI_HOME, r.args[1] || '', r.args[2] === '1');
+    case 'edit': return wikiEditHtml(t, r.args[1]);
+    case 'history': return wikiShell(t, '역사', '<div id="wk-async" class="wk-loading">역사를 불러오는 중...</div>', 'history');
+    case 'rev': return wikiShell(t, `r${esc(r.args[1] || '')} 판`, '<div id="wk-async" class="wk-loading">불러오는 중...</div>', 'history');
+    case 'diff': return wikiShell(t, '비교', '<div id="wk-async" class="wk-loading">불러오는 중...</div>', 'history');
+    case 'backlinks': return wikiBacklinksHtml(t);
+    case 'discuss': return wikiDiscussHtml(t);
+    case 'thread': return wikiThreadHtml(r.args[0] || '');
+    case 'search': return wikiSearchHtml(r.args[0] || '');
+    case 'recent': return `<div class="wk-page"><h1 class="wk-title">🕒 최근 변경</h1><div id="wk-async" class="wk-loading">불러오는 중...</div></div>`;
+    case 'recentdisc': return wikiRecentDiscHtml();
+    case 'special': return wikiSpecialHtml(r.args[0] || '');
+  }
+  return wikiHomeHtml();
+}
+function wikiAfterRender(r, tok) {
+  const t = normTitle(r.args[0] || '');
+  if (r.a === 'edit' && wikiEdit) wikiEditCount();
+  else if (r.a === 'history') wikiLoadHistory(tok, t);
+  else if (r.a === 'rev') wikiLoadRev(tok, t, parseInt(r.args[1], 10));
+  else if (r.a === 'diff') wikiLoadDiff(tok, t, parseInt(r.args[1], 10), parseInt(r.args[2], 10));
+  else if (r.a === 'recent') wikiLoadRecent(tok);
+  else if (r.a === 'special' && r.args[0] === 'mine') wikiLoadMine(tok);
+  else if (r.a === 'thread') wikiMountThread(r.args[0] || '');
+  if (wikiPendingAnchor) { const an = wikiPendingAnchor; wikiPendingAnchor = ''; setTimeout(() => wikiScrollTo(an), 60); }
+  if (wikiPendingSecEdit != null) {
+    const k = wikiPendingSecEdit;
+    wikiPendingSecEdit = null;
+    setTimeout(() => { const h = document.querySelector(`#wk-main [data-sec-edit="${k}"]`)?.closest('.wk-h'); if (h) h.scrollIntoView({ block: 'start' }); }, 60);
+  }
+}
+function wikiActionBtns(t, active) {
+  const ja = jsArg(t);
+  const openN = wikiThreadsFor(t).filter(x => x.status !== 'closed').length;
+  const b = (key, icon, label, onclick, primary) => `<button class="btn btn-sm${primary ? ' btn-primary' : ''}${active === key ? ' is-active' : ''}" onclick="${onclick}"><i class="ti ti-${icon}"></i><span>${label}</span></button>`;
+  return [
+    active !== 'w' ? b('w', 'file-text', '문서', wikiNavJs('w', [t])) : '',
+    b('backlinks', 'link', '역링크', wikiNavJs('backlinks', [t])),
+    b('discuss', 'messages', '토론' + (openN ? ` <b class="wk-badge">${openN}</b>` : ''), wikiNavJs('discuss', [t])),
+    b('edit', 'pencil', '편집', wikiNavJs('edit', [t]), true),
+    b('history', 'history', '역사', wikiNavJs('history', [t])),
+    b('more', 'dots', '더보기', `wikiMore(${ja})`),
+  ].join('');
+}
+function wikiShell(title, label, body, active) {
+  return `<div class="wk-page"><div class="wk-head"><h1 class="wk-title">${wikiTitleHtml(title)} <small class="wk-sub">(${label})</small></h1><div class="wk-actions">${wikiPages.get(title) ? wikiActionBtns(title, active) : ''}</div></div>${body}</div>`;
+}
+function wikiCrumbs(title) {
+  const parts = title.split('/');
+  const out = [];
+  for (let i = 1; i < parts.length; i++) { const t = parts.slice(0, i).join('/'); out.push(wikiLinkHtml(t, esc(parts[i - 1]))); }
+  return '상위 문서: ' + out.join(' › ');
+}
+function wikiTitleList(titles) { return `<ul class="wk-tlist">${titles.map(t => `<li>${wikiLinkHtml(t)}</li>`).join('')}</ul>`; }
+function wikiIndexGroups(titles) {
+  if (!titles.length) return '<div class="wk-dim">없어요</div>';
+  return `<div class="wk-idx">${groupByIndex(titles).map(([k, ts]) => `<div class="wk-idx-g"><div class="wk-idx-k">${esc(k)}</div><ul>${ts.map(t => { const p = wikiGet(t); return `<li>${wikiLinkHtml(t)}${p?.redirect ? ` <small class="wk-dim">→ ${esc(p.redirect)}</small>` : ''}</li>`; }).join('')}</ul></div>`).join('')}</div>`;
+}
+function wikiCategoryListHtml(cat) {
+  const inCat = [...wikiPages.values()].filter(p => !p.deleted && (p.categories || []).includes(cat)).map(p => p.title);
+  if (!inCat.length) return `<div class="wk-catlist"><div class="wk-catlist-h">'${esc(cat)}' 분류에 속한 문서가 아직 없어요.</div><div class="wk-dim">문서 안에 <code>[[분류:${esc(cat)}]]</code>를 쓰면 이 분류에 들어와요.</div></div>`;
+  const subs = inCat.filter(t => wikiNs(t) === '분류'), docs = inCat.filter(t => wikiNs(t) !== '분류');
+  return `<div class="wk-catlist">${subs.length ? `<div class="wk-catlist-h">하위 분류 ${subs.length}개</div>${wikiIndexGroups(subs)}` : ''}
+    <div class="wk-catlist-h">'${esc(cat)}' 분류에 속하는 문서 ${docs.length}개</div>${wikiIndexGroups(docs)}</div>`;
+}
+function wikiSubpagesHtml(title) {
+  const pre = title + '/';
+  const subs = [...wikiPages.values()].filter(p => !p.deleted && p.title.startsWith(pre)).map(p => p.title).sort(wikiKo);
+  return subs.length ? `<div class="wk-box2"><b>하위 문서 ${subs.length}개</b><ul class="wk-tlist">${subs.map(t => `<li>${wikiLinkHtml(t, esc(t.slice(pre.length)))}</li>`).join('')}</ul></div>` : '';
+}
+
+// ── 대문 ──
+function wikiHomeHtml() {
+  const home = wikiGet(WIKI_HOME);
+  const pages = [...wikiPages.values()].filter(p => !p.deleted);
+  const today = todayStr();
+  const todayEdits = pages.filter(p => { const d = wikiTs(p.updatedAt); return d && toDateStr(d) === today; }).length;
+  const recent = [...pages].sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0)).slice(0, 10);
+  const noPage = sortMembersByName(members.filter(m => m.name && !wikiGet(m.name) && !wikiAliasTarget(m.name)));
+  const threads = [...wikiThreads].sort((a, b) => (b.lastAt?.seconds || 0) - (a.lastAt?.seconds || 0)).slice(0, 5);
+  const body = parseWiki(home ? home.text : WIKI_DEFAULT_HOME, wikiParseOpts(WIKI_HOME)).html;
+  return `<div class="wk-home">
+    <div class="wk-hero">
+      <div><div class="wk-hero-t">📖 키쿠위키</div><div class="wk-hero-s">KIKU 사람들이 함께 만드는 우리만의 백과사전</div></div>
+      <div class="wk-hero-n"><span><b>${wikiCountPages()}</b> 문서</span><span>오늘 바뀐 문서 <b>${todayEdits}</b></span></div>
+    </div>
+    <div class="wk-home-grid">
+      <article class="wk-page wk-home-main">
+        <div class="wk-head"><h1 class="wk-title">${wikiTitleHtml(WIKI_HOME)}</h1><div class="wk-actions">${home ? wikiActionBtns(WIKI_HOME, 'w') : `<button class="btn btn-sm btn-primary" onclick="${wikiNavJs('edit', [WIKI_HOME])}"><i class="ti ti-pencil"></i><span>대문 꾸미기</span></button>`}</div></div>
+        <div class="wk-doc" data-title="${esc(WIKI_HOME)}">${body}</div>
+      </article>
+      <aside class="wk-side">
+        <div class="wk-card"><div class="wk-card-h"><span>🕒 최근 바뀐 문서</span>${wikiA('recent', [], '더보기')}</div>${recent.length ? `<ul class="wk-mini">${recent.map(p => `<li>${wikiLinkHtml(p.title)}<span>${wikiAgo(p.updatedAt)}</span></li>`).join('')}</ul>` : '<div class="wk-dim">아직 문서가 없어요. 첫 문서를 만들어보세요!</div>'}</div>
+        <div class="wk-card"><div class="wk-card-h"><span>💬 최근 토론</span>${wikiA('recentdisc', [], '더보기')}</div>${threads.length ? `<ul class="wk-mini">${threads.map(t => `<li>${wikiA('thread', [t.id], esc(t.topic))}<span>${esc(wikiHidTitle(t.hid) || t.title || '')}</span></li>`).join('')}</ul>` : '<div class="wk-dim">아직 토론이 없어요.</div>'}</div>
+        ${noPage.length ? `<div class="wk-card"><div class="wk-card-h"><span>✍️ 문서가 필요한 회원 ${noPage.length}명</span></div><div class="wk-chips">${noPage.slice(0, 24).map(m => wikiLinkHtml(m.name)).join('')}${noPage.length > 24 ? wikiA('special', ['members'], `+${noPage.length - 24}명`) : ''}</div></div>` : ''}
+        <div class="wk-card"><div class="wk-card-h"><span>🧭 둘러보기</span></div><div class="wk-links">
+          <a href="#" onclick="event.preventDefault();wikiRandom()">🎲 랜덤 문서</a>
+          ${wikiA('special', ['all'], '📚 모든 문서')}${wikiA('special', ['cats'], '🗂️ 분류 목록')}${wikiA('special', ['wanted'], '🔴 작성이 필요한 문서')}${wikiA('w', [WIKI_HELP], '❓ 문법 도움말')}
+        </div></div>
+      </aside>
+    </div>
+  </div>`;
+}
+
+// ── 문서 보기 ──
+function wikiDocHtml(title, from, noRedirect) {
+  if (title === WIKI_HELP) return wikiPageHtml(title, { text: WIKI_HELP_TEXT, builtin: true }, '');
+  const page = wikiPages.get(title);
+  if ((!page || page.deleted) && !from) {
+    const alias = wikiAliasTarget(title);
+    if (alias) { wikiReplaceHash({ a: 'w', args: [alias, title] }); return wikiPageHtml(alias, wikiGet(alias), title); }
+  }
+  if (page && !page.deleted && page.redirect && !noRedirect && !from) {
+    const tgt = page.redirect;
+    if (tgt !== title && wikiExists(tgt)) {
+      const ra = parseWiki(page.text, {}).redirect;
+      if (ra?.anchor) wikiPendingAnchor = ra.anchor;
+      wikiReplaceHash({ a: 'w', args: [tgt, title] });
+      return wikiDocHtml(tgt, title, true);
+    }
+  }
+  if (!page || page.deleted) return wikiMissingHtml(title, page);
+  return wikiPageHtml(title, page, from);
+}
+function wikiPageHtml(title, page, from) {
+  const builtin = !!page.builtin;
+  const res = parseWiki(page.text || '', wikiParseOpts(title, { editable: !builtin && !!currentUser }));
+  const meta = builtin ? '<div class="wk-meta"><span>키쿠위키에 들어 있는 도움말이에요.</span></div>'
+    : `<div class="wk-meta"><span>최근 수정 ${wikiTime(page.updatedAt)}</span><span>r${page.rev} · ${esc(page.updatedBy || '')}</span>${page.protect === 'admin' ? '<span class="wk-lock">🔒 운영진만 편집</span>' : ''}</div>`;
+  const fromHtml = from ? `<div class="wk-from">↪ <a href="#" data-wl-raw="${esc(from)}">${esc(from)}</a>에서 넘어왔어요</div>` : '';
+  const catHtml = res.categories.length ? `<div class="wk-cats"><b>분류</b>${res.categories.map(c => wikiLinkHtml('분류:' + c, esc(c))).join('<span class="wk-sep">|</span>')}</div>` : '';
+  const extra = (wikiNs(title) === '분류' ? wikiCategoryListHtml(title.slice(3)) : '') + (builtin ? '' : wikiSubpagesHtml(title));
+  const foot = builtin ? '' : `<div class="wk-foot">이 문서는 ${wikiTime(page.updatedAt)}에 바뀐 r${page.rev} 판이에요.${page.createdBy ? ` 처음 만든 사람 ${esc(page.createdBy)}.` : ''} ${wikiA('history', [title], '역사 보기')}</div>`;
+  return `<article class="wk-page">
+    <div class="wk-head">${parentTitle(title) ? `<div class="wk-crumbs">${wikiCrumbs(title)}</div>` : ''}<h1 class="wk-title">${wikiTitleHtml(title)}</h1><div class="wk-actions">${builtin ? '' : wikiActionBtns(title, 'w')}</div></div>
+    ${meta}${fromHtml}${catHtml}
+    <div class="wk-doc" data-title="${esc(title)}">${res.html || '<p class="wk-dim">(빈 문서)</p>'}</div>
+    ${extra}${foot}
+  </article>`;
+}
+function wikiMissingHtml(title, page) {
+  const err = titleError(title);
+  const back = err ? { links: [] } : wikiBacklinks(title);
+  const sr = err ? [] : wikiSearch(title).filter(x => x.title !== title).slice(0, 8);
+  const isCat = wikiNs(title) === '분류';
+  const msg = err ? `<p>${esc(err)}</p>`
+    : page?.deleted ? `<p>🗑️ 이 문서는 삭제되었어요${page.updatedBy ? ` (${esc(page.updatedBy)}, ${wikiTime(page.updatedAt)})` : ''}.</p><p class="wk-dim">역사에서 예전 판을 보거나 되돌려서 다시 살릴 수 있어요.</p>`
+    : `<p>'${esc(title)}' 문서가 아직 없어요.</p>`;
+  return `<article class="wk-page">
+    <div class="wk-head"><h1 class="wk-title">${wikiTitleHtml(title)}</h1><div class="wk-actions">${page ? wikiActionBtns(title, 'w') : ''}</div></div>
+    <div class="wk-missing">${msg}${err ? '' : `<button class="btn btn-primary" onclick="${wikiNavJs('edit', [title])}"><i class="ti ti-plus"></i> ${page?.deleted ? '새로 쓰기' : isCat ? '분류 문서 만들기' : '이 문서 만들기'}</button>`}</div>
+    ${isCat ? wikiCategoryListHtml(title.slice(3)) : ''}
+    ${back.links.length ? `<div class="wk-box2"><b>이 문서를 링크한 문서 ${back.links.length}개</b>${wikiTitleList(back.links)}</div>` : ''}
+    ${sr.length ? `<div class="wk-box2"><b>비슷한 문서</b>${wikiTitleList(sr.map(x => x.title))}</div>` : ''}
+  </article>`;
+}
+
+// ── 역링크 ──
+function wikiBacklinks(t) {
+  const links = [], incl = [], redir = [];
+  wikiPages.forEach(p => {
+    if (p.deleted || p.title === t) return;
+    if (p.redirect === t) redir.push(p.title);
+    else if ((p.links || []).includes(t)) links.push(p.title);
+    if ((p.includes || []).includes(t)) incl.push(p.title);
+  });
+  return { links: links.sort(wikiKo), incl: incl.sort(wikiKo), redir: redir.sort(wikiKo) };
+}
+function wikiBacklinksHtml(t) {
+  const b = wikiBacklinks(t);
+  const sec = (h, arr) => `<div class="wk-box2"><b>${h} ${arr.length}개</b>${arr.length ? wikiTitleList(arr) : '<div class="wk-dim">없어요</div>'}</div>`;
+  return wikiShell(t, '역링크', sec('이 문서를 링크한 문서', b.links) + (b.incl.length || wikiNs(t) === '틀' ? sec('이 틀을 쓰는 문서', b.incl) : '') + sec('이 문서로 넘겨주는 문서', b.redir), 'backlinks');
+}
+
+// ── 검색 ──
+function wikiPlainOf(p) {
+  const c = _wikiPlainCache.get(p.title);
+  if (c && c.rev === p.rev) return c.text;
+  const text = wikiPlain(p.text || '');
+  _wikiPlainCache.set(p.title, { rev: p.rev, text });
+  return text;
+}
+function wikiSearch(q, opts = {}) {
+  q = normTitle(q);
+  if (!q) return [];
+  const key = normName(q), low = q.toLowerCase();
+  const cho = isChosungQuery(q) ? q.replace(/\s/g, '') : '';
+  const out = [];
+  const consider = (title, p) => {
+    const nk = normName(title);
+    let score = nk === key ? 100 : nk.startsWith(key) ? 60 : nk.includes(key) ? 40 : 0;
+    if (!score && cho) { const c = chosung(title).replace(/\s/g, ''); score = c.startsWith(cho) ? 50 : c.includes(cho) ? 30 : 0; }
+    let snippet = '';
+    if (!opts.titleOnly && p && !p.redirect && !cho) {
+      const plain = wikiPlainOf(p);
+      const idx = plain.toLowerCase().indexOf(low);
+      if (idx >= 0) { if (!score) score = 10; snippet = plain.slice(Math.max(0, idx - 40), idx + q.length + 70); }
+    }
+    if (score) out.push({ title, score: score - (p?.redirect ? 5 : 0), redirect: p?.redirect || '', snippet });
+  };
+  wikiPages.forEach(p => { if (!p.deleted) consider(p.title, p); });
+  consider(WIKI_HELP, null);
+  return out.sort((a, b) => b.score - a.score || wikiKo(a.title, b.title));
+}
+let wikiAcIdx = -1;
+window.wikiSuggest = function() {
+  const inp = document.getElementById('wk-q'), box = document.getElementById('wk-ac');
+  if (!inp || !box) return;
+  wikiSearchQ = inp.value;
+  const q = inp.value.trim();
+  wikiAcIdx = -1;
+  if (!q) { box.innerHTML = ''; box.classList.remove('open'); return; }
+  const res = wikiSearch(q, { titleOnly: true }).slice(0, 8);
+  const alias = wikiAliasTarget(normTitle(q));
+  box.innerHTML = (alias && !res.some(r => r.title === alias) ? `<div class="wk-ac-item" onmousedown="event.preventDefault();wikiHideSuggest(true);${wikiNavJs('w', [alias])}">${esc(alias)} <small>← ${esc(q)}</small></div>` : '')
+    + res.map(r => `<div class="wk-ac-item" onmousedown="event.preventDefault();wikiHideSuggest(true);${wikiNavJs('w', [r.title])}">${wikiTitleHtml(r.title)}${r.redirect ? ` <small>→ ${esc(r.redirect)}</small>` : ''}</div>`).join('')
+    + `<div class="wk-ac-item wk-ac-all" onmousedown="event.preventDefault();wikiDoSearch()"><i class="ti ti-search"></i> '${esc(q)}' 본문까지 검색</div>`;
+  box.classList.add('open');
+};
+window.wikiHideSuggest = function(clear) {
+  const box = document.getElementById('wk-ac');
+  if (box) box.classList.remove('open');
+  if (clear === true) { const i = document.getElementById('wk-q'); if (i) { i.value = ''; i.blur(); } wikiSearchQ = ''; }
+};
+window.wikiSearchKey = function(e) {
+  const box = document.getElementById('wk-ac');
+  const items = box ? [...box.querySelectorAll('.wk-ac-item')] : [];
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!items.length) return;
+    wikiAcIdx = (wikiAcIdx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items.forEach((x, i) => x.classList.toggle('on', i === wikiAcIdx));
+    return;
+  }
+  if (e.key === 'Escape') { wikiHideSuggest(); return; }
+  if (e.key === 'Enter') onEnterKey(e, () => {
+    if (wikiAcIdx >= 0 && items[wikiAcIdx]) { items[wikiAcIdx].dispatchEvent(new MouseEvent('mousedown', { cancelable: true })); return; }
+    wikiDoSearch(true);
+  });
+};
+window.wikiDoSearch = function(goExact) {
+  const inp = document.getElementById('wk-q');
+  const q = normTitle(inp?.value || '');
+  if (!q) return;
+  wikiHideSuggest(true);
+  if (goExact && wikiExists(q)) { wikiNav('w', [q]); return; }
+  wikiNav('search', [q]);
+};
+function wikiSearchHtml(q) {
+  q = normTitle(q);
+  const res = wikiSearch(q).slice(0, 60);
+  const err = titleError(q);
+  const low = q.toLowerCase();
+  const hl = s => { const i = s.toLowerCase().indexOf(low); return i < 0 ? esc(s) : esc(s.slice(0, i)) + '<mark>' + esc(s.slice(i, i + q.length)) + '</mark>' + esc(s.slice(i + q.length)); };
+  return `<div class="wk-page"><h1 class="wk-title">'${esc(q)}' 검색 결과 <small class="wk-sub">${res.length}개</small></h1>
+    <div class="wk-search-top">${wikiExists(q) ? `👉 ${wikiLinkHtml(q)} 문서로 바로 가기` : err ? '' : `'${esc(q)}' 문서는 아직 없어요. <button class="btn btn-sm btn-primary" onclick="${wikiNavJs('edit', [q])}"><i class="ti ti-plus"></i> 새 문서 만들기</button>`}</div>
+    ${res.length ? `<ul class="wk-sres">${res.map(r => `<li>${wikiLinkHtml(r.title)}${r.redirect ? ` <small class="wk-dim">→ ${esc(r.redirect)}</small>` : ''}${r.snippet ? `<div class="wk-snip">…${hl(r.snippet.replace(/\s+/g, ' '))}…</div>` : ''}</li>`).join('')}</ul>` : '<div class="wk-dim">검색 결과가 없어요.</div>'}
+  </div>`;
+}
+
+// ── 편집 ──
+function wikiDefaultTemplate(title) {
+  if (wikiNs(title) === '틀') return 'template';
+  if (members.some(m => normName(m.name) === normName(title))) return 'member';
+  if (/\d{4}-\d{2}-\d{2}/.test(title) || /벙|정모/.test(title)) return 'bung';
+  return 'basic';
+}
+function wikiEditHtml(title, secArg) {
+  if (!currentUser) return `<div class="wk-page"><div class="wk-missing"><p>문서를 쓰거나 고치려면 로그인해주세요.</p><button class="btn btn-primary" onclick="exitGuestMode()">로그인하러 가기</button></div></div>`;
+  const err = titleError(title);
+  if (err) return `<div class="wk-page"><div class="wk-note">${esc(err)}</div></div>`;
+  if (title === WIKI_HELP) return wikiShell(title, '편집', '<div class="wk-missing"><p>문법 도움말은 앱에 들어 있는 문서라 고칠 수 없어요.</p></div>', 'edit');
+  const page = wikiPages.get(title);
+  const live = !!page && !page.deleted;
+  if (live && page.protect === 'admin' && !isAdmin) return wikiShell(title, '편집', `<div class="wk-missing"><p>🔒 운영진만 편집할 수 있게 보호된 문서예요.</p><p>고칠 내용이 있으면 ${wikiA('discuss', [title], '토론')}에 남겨주세요.</p><button class="btn" onclick="wikiShowRaw(${jsArg(title)})">원본(RAW) 보기</button></div>`, 'edit');
+  const baseText = live ? page.text || '' : '';
+  let section = secArg != null && secArg !== '' && live ? parseInt(secArg, 10) : null;
+  let range = null, text = baseText;
+  if (section != null) {
+    range = Number.isFinite(section) ? sectionRange(baseText, section) : null;
+    if (range) text = baseText.split('\n').slice(range.start, range.end).join('\n');
+    else section = null;
+  }
+  let tplKey = '';
+  if (!live) {
+    if (title === WIKI_HOME) text = WIKI_DEFAULT_HOME;
+    else if (wikiNs(title) === '분류') text = `'''${title.slice(3)}''' 분류에 속하는 문서들이에요.\n`;
+    else { tplKey = wikiDefaultTemplate(title); text = WIKI_TEMPLATES.find(x => x.key === tplKey).text(title); }
+  }
+  const draft = wikiLoadDraft(title, section);
+  wikiEdit = { title, baseRev: page ? (page.rev || 0) : 0, baseText, section, range, original: text, dirty: false, isNew: !live, draft };
+  let mine = '';
+  try { mine = sessionStorage.getItem('kiku-wiki-mine:' + title) || ''; } catch (e) {}
+  const label = !live ? '새 문서' : section != null ? `${section + 1}번 문단 편집` : '편집';
+  return `<div class="wk-page wk-editor">
+    <div class="wk-head"><h1 class="wk-title">${wikiTitleHtml(title)} <small class="wk-sub">(${label})</small></h1><div class="wk-actions">${live ? wikiActionBtns(title, 'edit') : ''}</div></div>
+    ${draft && draft.text !== text ? `<div class="wk-note" id="wk-draft-note">💾 ${wikiAgoMs(draft.at)}에 쓰다 만 글이 이 기기에 남아 있어요. <button class="btn btn-sm" onclick="wikiRestoreDraft()">불러오기</button> <button class="btn btn-sm" onclick="wikiDropDraft()">버리기</button></div>` : ''}
+    ${mine ? `<details class="wk-note" open><summary>✍️ 편집 충돌 전에 내가 쓰던 글 — 필요한 부분을 복사해서 아래 칸에 합쳐주세요</summary><textarea class="wk-textarea wk-mine" readonly>${esc(mine)}</textarea><div class="flex" style="gap:6px;margin-top:6px"><button class="btn btn-sm" onclick="copyText(this.parentElement.previousElementSibling.value, this)">복사</button><button class="btn btn-sm" onclick="wikiDropMine(${jsArg(title)})">닫기</button></div></details>` : ''}
+    ${page?.deleted ? '<div class="wk-note">🗑️ 삭제된 문서예요. 저장하면 다시 살아나고, 예전 역사도 이어져요.</div>' : ''}
+    ${tplKey ? `<div class="wk-tpl"><span class="wk-dim">문서 틀</span>${WIKI_TEMPLATES.map(t => `<button class="btn btn-sm${t.key === tplKey ? ' is-active' : ''}" data-tpl="${t.key}" onclick="wikiApplyTemplate('${t.key}')">${t.label}</button>`).join('')}</div>` : ''}
+    <div class="wk-edtabs"><button class="is-active" data-t="edit" onclick="wikiEdTab('edit')">✏️ 편집</button><button data-t="preview" onclick="wikiEdTab('preview')">👀 미리보기</button>${live ? `<button data-t="diff" onclick="wikiEdTab('diff')">🔍 바뀐 점</button>` : ''}</div>
+    <div class="wk-toolbar" id="wk-toolbar">${WIKI_TOOLS.map(([k, icon, l]) => `<button type="button" class="wk-tool" title="${l}" aria-label="${l}" onclick="wikiTool('${k}')"><i class="ti ti-${icon}"></i></button>`).join('')}</div>
+    <textarea id="wk-text" class="wk-textarea" spellcheck="false" autocapitalize="off" oninput="wikiEditInput()" onkeydown="wikiEditKey(event)">${esc(text)}</textarea>
+    <div id="wk-preview" class="wk-doc wk-preview" data-title="${esc(title)}" hidden></div>
+    <div id="wk-ed-diff" hidden></div>
+    <div class="wk-edfoot">
+      <input id="wk-summary" type="text" maxlength="150" placeholder="편집 요약 — 무엇을 고쳤는지 짧게 (선택)" onkeydown="if(event.key==='Enter'){event.preventDefault();}">
+      <div class="wk-edbtns"><span id="wk-count" class="wk-dim"></span><button class="btn" onclick="wikiCancelEdit()">취소</button><button class="btn btn-primary" onclick="wikiSave()"><i class="ti ti-device-floppy"></i> 저장</button></div>
+    </div>
+    <input type="file" id="wk-img-file" accept="image/*" hidden onchange="wikiUploadImage(this)">
+    <div class="wk-dim wk-edhint">Ctrl+B 굵게 · Ctrl+I 기울임 · Ctrl+S 저장 · 문법은 <a href="#" onclick="event.preventDefault();wikiHelpPopup()">도움말</a>에서 볼 수 있어요</div>
+  </div>`;
+}
+function wikiEditCount() {
+  const ta = document.getElementById('wk-text'), c = document.getElementById('wk-count');
+  if (ta && c) c.textContent = `${ta.value.length.toLocaleString()}자`;
+}
+window.wikiEditInput = function() {
+  const ta = document.getElementById('wk-text');
+  if (!ta || !wikiEdit) return;
+  wikiEdit.dirty = ta.value !== wikiEdit.original;
+  wikiEditCount();
+  clearTimeout(_wikiDraftTimer);
+  _wikiDraftTimer = setTimeout(() => wikiSaveDraft(ta.value), 700);
+};
+function wikiDraftKey(title, section) { return `kiku-wiki-draft:${title}:${section ?? 'all'}`; }
+function wikiSaveDraft(text) {
+  if (!wikiEdit) return;
+  try {
+    const k = wikiDraftKey(wikiEdit.title, wikiEdit.section);
+    if (text === wikiEdit.original) localStorage.removeItem(k);
+    else localStorage.setItem(k, JSON.stringify({ text, at: Date.now(), baseRev: wikiEdit.baseRev }));
+  } catch (e) {}
+}
+function wikiLoadDraft(title, section) {
+  try { const d = JSON.parse(localStorage.getItem(wikiDraftKey(title, section)) || 'null'); return d && typeof d.text === 'string' ? d : null; } catch (e) { return null; }
+}
+function wikiClearDraft(E = wikiEdit) { if (!E) return; try { localStorage.removeItem(wikiDraftKey(E.title, E.section)); } catch (e) {} }
+window.wikiRestoreDraft = function() {
+  const ta = document.getElementById('wk-text');
+  if (!ta || !wikiEdit?.draft) return;
+  ta.value = wikiEdit.draft.text;
+  document.getElementById('wk-draft-note')?.remove();
+  wikiEditInput();
+  toast('쓰다 만 글을 불러왔어요', 'info');
+};
+window.wikiDropDraft = function() { wikiClearDraft(); document.getElementById('wk-draft-note')?.remove(); };
+window.wikiDropMine = function(title) { try { sessionStorage.removeItem('kiku-wiki-mine:' + title); } catch (e) {} document.querySelector('.wk-mine')?.closest('details')?.remove(); };
+window.wikiApplyTemplate = function(key) {
+  const ta = document.getElementById('wk-text'), tpl = WIKI_TEMPLATES.find(x => x.key === key);
+  if (!ta || !wikiEdit || !tpl) return;
+  if (ta.value !== wikiEdit.original && ta.value.trim() && !confirm('지금 쓴 내용을 지우고 이 틀로 바꿀까요?')) return;
+  ta.value = tpl.text(wikiEdit.title);
+  wikiEdit.original = ta.value;
+  document.querySelectorAll('.wk-tpl [data-tpl]').forEach(b => b.classList.toggle('is-active', b.dataset.tpl === key));
+  wikiEditInput();
+};
+window.wikiEdTab = function(t) {
+  const ta = document.getElementById('wk-text'), pv = document.getElementById('wk-preview'), df = document.getElementById('wk-ed-diff'), tb = document.getElementById('wk-toolbar');
+  if (!ta || !wikiEdit) return;
+  document.querySelectorAll('.wk-edtabs button').forEach(b => b.classList.toggle('is-active', b.dataset.t === t));
+  ta.hidden = t !== 'edit'; tb.hidden = t !== 'edit'; pv.hidden = t !== 'preview'; df.hidden = t !== 'diff';
+  if (t === 'preview') pv.innerHTML = parseWiki(ta.value, wikiParseOpts(wikiEdit.title)).html || '<p class="wk-dim">(빈 문서)</p>';
+  if (t === 'diff') df.innerHTML = diffHtml(diffLines(wikiEdit.original, ta.value));
+};
+function wikiInsert(ta, text, sel) {
+  const s = ta.selectionStart, e = ta.selectionEnd;
+  ta.focus();
+  ta.setSelectionRange(s, e);
+  let ok = false;
+  try { ok = document.execCommand('insertText', false, text); } catch (err) {}
+  if (!ok || ta.value.slice(s, s + text.length) !== text) { ta.setRangeText(text, s, e, 'end'); }
+  if (sel) ta.setSelectionRange(s + sel[0], s + sel[1]);
+  wikiEditInput();
+}
+function wikiInsertBlock(ta, block) {
+  const s = ta.selectionStart, e = ta.selectionEnd, v = ta.value;
+  const pre = s > 0 && v[s - 1] !== '\n' ? '\n' : '', post = e < v.length && v[e] !== '\n' ? '\n' : '';
+  wikiInsert(ta, pre + block + post);
+}
+window.wikiTool = function(k) {
+  const ta = document.getElementById('wk-text');
+  if (!ta) return;
+  if (k === 'img') { document.getElementById('wk-img-file')?.click(); return; }
+  const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+  const wrap = (a, b, ph) => wikiInsert(ta, a + (sel || ph) + b, sel ? null : [a.length, a.length + ph.length]);
+  const lines = (fn, ph) => wikiInsertBlock(ta, (sel || ph).split('\n').map(fn).join('\n'));
+  switch (k) {
+    case 'bold': return wrap("'''", "'''", '굵은 글씨');
+    case 'italic': return wrap("''", "''", '기울인 글씨');
+    case 'underline': return wrap('__', '__', '밑줄 글씨');
+    case 'strike': return wrap('~~', '~~', '취소선 글씨');
+    case 'heading': return wikiInsertBlock(ta, `== ${sel || '문단 제목'} ==`);
+    case 'link': return wrap('[[', ']]', '문서 이름');
+    case 'ext': return wrap('[[https://주소|', ']]', '보이는 글');
+    case 'fn': return wrap('[* ', ']', '각주 내용');
+    case 'list': return lines(l => ' * ' + l, '항목');
+    case 'quote': return lines(l => '> ' + l, '인용할 글');
+    case 'table': return wikiInsertBlock(ta, '||<:> 제목 1 ||<:> 제목 2 ||\n|| 내용 || 내용 ||\n|| 내용 || 내용 ||');
+    case 'fold': return wikiInsertBlock(ta, `{{{#!folding [ 펼치기 · 접기 ]\n${sel || '접어둘 내용'}\n}}}`);
+    case 'color': return wrap('{{{#e5484d ', '}}}', '색 글씨');
+    case 'big': return wrap('{{{+1 ', '}}}', '큰 글씨');
+    case 'yt': { const u = prompt('유튜브 영상 주소를 붙여넣어주세요'); if (!u) return; const id = ytId(u); if (!id) { alert('유튜브 영상 주소를 확인해주세요.'); return; } return wikiInsertBlock(ta, `[youtube(${id})]`); }
+    case 'member': { const n = prompt('회원 이름 (별명도 돼요)', wikiEdit?.title || ''); if (!n || !n.trim()) return; return wikiInsertBlock(ta, `[회원정보(${n.trim()})]`); }
+    case 'include': return wrap('[include(틀:', ')]', '틀 이름');
+    case 'cat': return wrap('[[분류:', ']]', '분류 이름');
+  }
+};
+window.wikiEditKey = function(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 's') { e.preventDefault(); wikiSave(); }
+  else if (k === 'b') { e.preventDefault(); wikiTool('bold'); }
+  else if (k === 'i') { e.preventDefault(); wikiTool('italic'); }
+};
+window.wikiUploadImage = async function(input) {
+  const f = input.files?.[0];
+  input.value = '';
+  if (!f) return;
+  if (!/^image\//.test(f.type)) { alert('사진 파일만 올릴 수 있어요.'); return; }
+  if (f.size > 20 * 1024 * 1024) { alert('20MB 이하의 사진만 올릴 수 있어요.'); return; }
+  toast('사진 올리는 중...', 'info');
+  const url = await uploadImage(f, `wiki/${Date.now()}_${f.name.replace(/[^\w.\-가-힣]/g, '_')}`, { maxSide: 1400 });
+  const ta = document.getElementById('wk-text');
+  if (!ta) return;
+  wikiInsertBlock(ta, `[[파일:${url}|width=480]]`);
+  toast('사진을 넣었어요 (width 숫자로 크기를 바꿀 수 있어요)');
+};
+window.wikiCancelEdit = function() {
+  const E = wikiEdit;
+  if (!E) return;
+  if (E.dirty && !confirm('고친 내용을 버리고 나갈까요?')) return;
+  E.dirty = false;
+  wikiClearDraft(E);
+  wikiNav('w', [E.title], { replace: true });
+};
+window.wikiHelpPopup = function() {
+  openModal(`<div class="modal-title">❓ 키쿠위키 문법 도움말</div><div class="wk-doc" data-title="${esc(WIKI_HELP)}">${parseWiki(WIKI_HELP_TEXT, wikiParseOpts(WIKI_HELP)).html}</div><div class="flex" style="justify-content:flex-end;margin-top:12px"><button class="btn" onclick="closeModal()">닫기</button></div>`, 'lg');
+};
+
+// ── 저장 (트랜잭션: 판 번호 확인 → 현재 판 + 역사 기록을 한 번에) ──
+async function wikiCommit(title, text, summary, baseRev, action = 'edit', extra = {}) {
+  if (!currentUser) throw new Error('로그인이 필요해요');
+  const meta = parseWiki(text, wikiParseOpts(title));
+  const pref = doc(db, 'wikiPages', wikiDocId(title));
+  const by = authorDisplayName(), byUid = currentUser.uid;
+  await runTransaction(db, async tx => {
+    const snap = await tx.get(pref);
+    const cur = snap.exists() ? snap.data() : null;
+    const curRev = cur?.rev || 0;
+    if (baseRev != null && curRev !== baseRev) { const e = new Error('편집 충돌'); e.code = 'wiki-conflict'; e.latest = cur; throw e; }
+    if (cur?.protect === 'admin' && !isAdmin) throw new Error('운영진만 편집할 수 있는 문서예요');
+    const live = !!cur && !cur.deleted;
+    if (live && cur.text === text) { const e = new Error('바뀐 내용이 없어요'); e.code = 'wiki-nochange'; throw e; }
+    const hid = cur?.hid || wikiNewHid();
+    const rev = curRev + 1;
+    const page = {
+      title, hid, text, rev, size: text.length, categories: meta.categories.slice(0, 30), links: meta.links.slice(0, 400), includes: meta.includes.slice(0, 50),
+      redirect: meta.redirect ? meta.redirect.title : '', deleted: false, protect: cur?.protect || '', summary,
+      updatedAt: serverTimestamp(), updatedBy: by, updatedByUid: byUid,
+    };
+    if (!cur) Object.assign(page, { createdAt: serverTimestamp(), createdBy: by, createdByUid: byUid });
+    tx.set(pref, page, { merge: true });
+    tx.set(doc(db, 'wikiRevs', `${hid}_${rev}`), {
+      hid, title, rev, text, size: text.length, delta: text.length - (live ? (cur.text || '').length : 0), summary,
+      action: live ? action : (cur ? 'restore' : 'create'), by, byUid, at: serverTimestamp(), ...extra,
+    });
+  });
+}
+window.wikiSave = async function() {
+  const E = wikiEdit, ta = document.getElementById('wk-text');
+  if (!E || !ta) return;
+  if (!currentUser) return requireLogin();
+  const text = ta.value.replace(/\r\n?/g, '\n');
+  let full = text;
+  if (E.section != null && E.range) {
+    const lines = E.baseText.split('\n');
+    full = [...lines.slice(0, E.range.start), ...text.split('\n'), ...lines.slice(E.range.end)].join('\n');
+  }
+  full = full.replace(/\s+$/, '');
+  if (!full.trim()) { alert('내용이 비어 있어요. 문서를 지우려면 "더보기 → 문서 삭제"를 써주세요.'); return; }
+  if (full.length > WIKI_MAX_TEXT) { alert(`문서가 너무 길어요 (${full.length.toLocaleString()}자). ${WIKI_MAX_TEXT.toLocaleString()}자 이하로 줄이거나 "문서/하위" 처럼 하위 문서로 나눠주세요.`); return; }
+  const typed = (document.getElementById('wk-summary')?.value || '').trim().slice(0, 150);
+  const summary = typed || (E.isNew ? '새 문서' : E.section != null ? `${E.section + 1}번 문단 편집` : '');
+  try {
+    await wikiCommit(E.title, full, summary, E.baseRev, 'edit');
+  } catch (e) {
+    if (e.code === 'wiki-conflict') { wikiShowConflict(E, full, e.latest, summary); return; }
+    if (e.code === 'wiki-nochange') { toast('바뀐 내용이 없어요', 'info'); return; }
+    throw e;
+  }
+  wikiClearDraft(E);
+  try { sessionStorage.removeItem('kiku-wiki-mine:' + E.title); } catch (e) {}
+  E.dirty = false;
+  wikiEdit = null;
+  toast(E.isNew ? '새 문서를 만들었어요 📖' : '저장했어요');
+  wikiPendingSecEdit = E.section;
+  wikiNav('w', [E.title], { replace: true });
+};
+function wikiShowConflict(E, myFull, latest, summary) {
+  const theirs = latest && !latest.deleted ? latest.text || '' : '';
+  _wikiConflict = { title: E.title, mine: myFull, latestRev: latest?.rev || 0, summary, E };
+  openModal(`<div class="modal-title">⚠️ 편집 충돌</div>
+    <div style="font-size:13px;line-height:1.7;margin-bottom:10px">편집하는 사이에 <b>${esc(latest?.updatedBy || '다른 회원')}</b>님이 먼저 이 문서를 고쳤어요 (r${E.baseRev} → r${latest?.rev || '?'}). 이대로 저장하면 그 사람이 고친 내용이 사라져요.</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:4px">그 사이에 바뀐 내용</div>
+    ${diffHtml(diffLines(E.baseText, theirs))}
+    <div class="flex" style="gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:12px">
+      <button class="btn" onclick="copyText(_wikiConflictMine(), this)">내 글 복사</button>
+      <button class="btn btn-primary" onclick="wikiConflictReedit()">최신 판에서 다시 고치기</button>
+      <button class="btn btn-danger" onclick="wikiConflictOverwrite()">그래도 내 글로 저장</button>
+    </div>`, 'lg');
+}
+window._wikiConflictMine = () => _wikiConflict?.mine || '';
+window.wikiConflictReedit = function() {
+  const c = _wikiConflict;
+  if (!c) return;
+  try { sessionStorage.setItem('kiku-wiki-mine:' + c.title, c.mine); } catch (e) {}
+  if (wikiEdit) { wikiEdit.dirty = false; wikiClearDraft(); }
+  closeModal();
+  setTimeout(() => wikiNav('edit', [c.title], { replace: true }), 80);
+};
+window.wikiConflictOverwrite = async function() {
+  const c = _wikiConflict;
+  if (!c || !confirm('다른 회원이 고친 내용을 덮어쓰고 내 글로 저장할까요?')) return;
+  try { await wikiCommit(c.title, c.mine, c.summary, c.latestRev, 'edit'); }
+  catch (e) { if (e.code === 'wiki-conflict') { toast('그새 또 바뀌었어요. "최신 판에서 다시 고치기"를 눌러주세요', 'error'); return; } if (e.code !== 'wiki-nochange') throw e; }
+  wikiClearDraft(c.E);
+  if (wikiEdit) wikiEdit.dirty = false;
+  wikiEdit = null;
+  _wikiConflict = null;
+  closeModal();
+  toast('저장했어요');
+  setTimeout(() => wikiNav('w', [c.title], { replace: true }), 80);
+};
+
+// ── 더보기 (RAW·이동·삭제·보호) ──
+window.wikiMore = function(title) {
+  const page = wikiPages.get(title), live = !!page && !page.deleted, ja = jsArg(title);
+  const canDel = live && !!currentUser && (isAdmin || page.createdByUid === currentUser.uid) && (page.protect !== 'admin' || isAdmin);
+  const canMove = live && !!currentUser && (page.protect !== 'admin' || isAdmin);
+  openModal(`<div class="modal-title">${wikiTitleHtml(title)}</div>
+    <div class="wk-more">
+      ${live ? `<button class="btn" onclick="wikiShowRaw(${ja})"><i class="ti ti-code"></i> 원본(RAW) 보기</button>` : ''}
+      <button class="btn" onclick="wikiCopyLink(${ja}, this)"><i class="ti ti-link"></i> 문서 링크 복사</button>
+      ${canMove ? `<button class="btn" onclick="wikiMove(${ja})"><i class="ti ti-arrow-forward"></i> 문서 이동 (이름 바꾸기)</button>` : ''}
+      ${isAdmin && live ? `<button class="btn" onclick="wikiSetAcl(${ja}, '${page.protect === 'admin' ? '' : 'admin'}')">${page.protect === 'admin' ? '🔓 보호 풀기' : '🔒 보호하기 (운영진만 편집)'}</button>` : ''}
+      ${canDel ? `<button class="btn btn-danger" onclick="wikiDelete(${ja})"><i class="ti ti-trash"></i> 문서 삭제</button>` : ''}
+    </div>
+    ${live ? `<div class="wk-dim" style="font-size:12px;margin-top:10px;line-height:1.7">r${page.rev} · ${(page.size || 0).toLocaleString()}자 · 처음 만든 사람 ${esc(page.createdBy || '-')} (${wikiTime(page.createdAt)})${!canDel && currentUser ? '<br>문서 삭제는 만든 사람과 운영진만 할 수 있어요.' : ''}</div>` : ''}
+    <div class="flex" style="justify-content:flex-end;margin-top:12px"><button class="btn" onclick="closeModal()">닫기</button></div>`);
+};
+window.wikiShowRaw = function(title, text) {
+  const t = text != null ? text : (wikiGet(title)?.text || '');
+  openModal(`<div class="modal-title">${wikiTitleHtml(title)} <small class="wk-sub">(RAW)</small></div>
+    <textarea class="wk-textarea" readonly style="min-height:50vh">${esc(t)}</textarea>
+    <div class="flex" style="justify-content:flex-end;gap:6px;margin-top:10px"><button class="btn" onclick="copyText(this.parentElement.previousElementSibling.value, this)">복사</button><button class="btn" onclick="closeModal()">닫기</button></div>`, 'lg');
+};
+window.wikiShowRawRev = async function(rev) {
+  const h = _wikiHist;
+  if (!h) return;
+  const r = h.revs.find(x => x.rev === +rev);
+  if (r) wikiShowRaw(h.title, r.text || '');
+};
+window.wikiCopyLink = function(title, btn) {
+  copyText(location.origin + location.pathname + '#wiki/w/' + encodeURIComponent(title), btn);
+};
+window.wikiSetAcl = async function(title, v) {
+  if (!isAdmin) return;
+  await updateDoc(doc(db, 'wikiPages', wikiDocId(title)), { protect: v });
+  closeModal();
+  toast(v === 'admin' ? '🔒 운영진만 편집할 수 있게 보호했어요' : '🔓 보호를 풀었어요', 'info');
+};
+window.wikiMove = async function(title) {
+  const page = wikiGet(title);
+  if (!page || !currentUser) return;
+  const nw = normTitle(prompt(`'${title}' 문서의 새 이름`, title) || '');
+  if (!nw || nw === title) return;
+  const err = titleError(nw);
+  if (err) { alert(err); return; }
+  if (wikiGet(nw)) { alert('이미 있는 문서 이름이에요.'); return; }
+  const leave = confirm(`'${title}' → '${nw}' 로 옮겨요.\n\n예전 이름으로 들어와도 새 문서로 가도록 넘겨주기 문서를 남길까요?\n(확인 = 남기기 / 취소 = 남기지 않기)`);
+  const by = authorDisplayName(), byUid = currentUser.uid;
+  const oldRef = doc(db, 'wikiPages', wikiDocId(title)), newRef = doc(db, 'wikiPages', wikiDocId(nw));
+  await runTransaction(db, async tx => {
+    const os = await tx.get(oldRef), ns = await tx.get(newRef);
+    if (!os.exists() || os.data().deleted) throw new Error('옮길 문서를 찾을 수 없어요');
+    if (ns.exists() && !ns.data().deleted) throw new Error('이미 있는 문서 이름이에요');
+    const o = os.data();
+    if (o.protect === 'admin' && !isAdmin) throw new Error('운영진만 옮길 수 있는 문서예요');
+    const rev = (o.rev || 0) + 1, summary = `${title} → ${nw} 문서 이동`;
+    tx.set(newRef, { ...o, title: nw, rev, summary, updatedAt: serverTimestamp(), updatedBy: by, updatedByUid: byUid });
+    tx.set(doc(db, 'wikiRevs', `${o.hid}_${rev}`), { hid: o.hid, title: nw, rev, text: o.text || '', size: (o.text || '').length, delta: 0, summary, action: 'move', moveFrom: title, moveTo: nw, by, byUid, at: serverTimestamp() });
+    if (leave) {
+      const hid2 = wikiNewHid(), rt = `#redirect ${nw}`;
+      tx.set(oldRef, { title, hid: hid2, text: rt, rev: 1, size: rt.length, categories: [], links: [nw], includes: [], redirect: nw, deleted: false, protect: '', summary: '문서 이동으로 남긴 넘겨주기', createdAt: serverTimestamp(), createdBy: by, createdByUid: byUid, updatedAt: serverTimestamp(), updatedBy: by, updatedByUid: byUid });
+      tx.set(doc(db, 'wikiRevs', `${hid2}_1`), { hid: hid2, title, rev: 1, text: rt, size: rt.length, delta: rt.length, summary: '문서 이동으로 남긴 넘겨주기', action: 'create', by, byUid, at: serverTimestamp() });
+    } else tx.delete(oldRef);
+  });
+  closeModal();
+  toast(`'${nw}'(으)로 옮겼어요`);
+  setTimeout(() => wikiNav('w', [nw], { replace: true }), 80);
+};
+window.wikiDelete = async function(title) {
+  const page = wikiGet(title);
+  if (!page || !currentUser) return;
+  const reason = prompt(`'${title}' 문서를 삭제할까요?\n지워도 역사는 남아서 나중에 되살릴 수 있어요.\n\n삭제 이유를 적어주세요`, '');
+  if (reason === null) return;
+  const by = authorDisplayName(), byUid = currentUser.uid, pref = doc(db, 'wikiPages', wikiDocId(title));
+  await runTransaction(db, async tx => {
+    const s = await tx.get(pref);
+    if (!s.exists() || s.data().deleted) throw new Error('이미 삭제된 문서예요');
+    const cur = s.data(), rev = (cur.rev || 0) + 1, summary = reason.trim().slice(0, 150) || '문서 삭제';
+    tx.set(pref, { deleted: true, text: '', size: 0, categories: [], links: [], includes: [], redirect: '', rev, summary, updatedAt: serverTimestamp(), updatedBy: by, updatedByUid: byUid }, { merge: true });
+    tx.set(doc(db, 'wikiRevs', `${cur.hid}_${rev}`), { hid: cur.hid, title, rev, text: '', size: 0, delta: -(cur.text || '').length, summary, action: 'delete', by, byUid, at: serverTimestamp() });
+  });
+  closeModal();
+  toast('문서를 삭제했어요', 'info');
+  setTimeout(() => wikiNav('w', [title], { replace: true }), 80);
+};
+
+// ── 역사 · 판 보기 · 비교 · 되돌리기 ──
+function wikiActionTag(r) {
+  const m = { create: '새 문서', delete: '삭제', revert: `r${r.fromRev}(으)로 되돌림`, move: `${r.moveFrom} → ${r.moveTo}`, restore: r.fromRev ? `r${r.fromRev}(으)로 되살림` : '다시 만듦' };
+  return m[r.action] ? `<span class="wk-tag wk-tag-${r.action}">${esc(m[r.action])}</span>` : '';
+}
+function wikiDelta(n) { n = n || 0; return `<span class="wk-delta${n > 0 ? ' plus' : n < 0 ? ' minus' : ''}">(${n > 0 ? '+' : ''}${n.toLocaleString()})</span>`; }
+async function wikiRevsOf(hid) {
+  const snap = await getDocs(query(collection(db, 'wikiRevs'), where('hid', '==', hid)));
+  return snap.docs.map(d => d.data()).sort((a, b) => b.rev - a.rev);
+}
+async function wikiLoadHistory(tok, title) {
+  const box = document.getElementById('wk-async');
+  const page = wikiPages.get(title);
+  if (!box) return;
+  if (!page?.hid) { box.className = 'wk-dim'; box.textContent = '아직 만들어지지 않은 문서라 역사가 없어요.'; return; }
+  let revs;
+  try { revs = await wikiRevsOf(page.hid); }
+  catch (e) { if (tok === wikiRenderTok) { box.className = 'wk-note'; box.textContent = '역사를 불러오지 못했어요: ' + e.message; } return; }
+  if (tok !== wikiRenderTok) return;
+  _wikiHist = { title, hid: page.hid, revs };
+  const latest = page.rev;
+  const canEdit = !!currentUser && (page.protect !== 'admin' || isAdmin);
+  box.className = '';
+  box.innerHTML = `<div class="wk-hist-top"><button class="btn btn-sm btn-primary" onclick="wikiCompareSelected()"><i class="ti ti-git-compare"></i> 고른 두 판 비교</button><span class="wk-dim">왼쪽 동그라미 = 예전 판, 오른쪽 = 새 판</span></div>
+    <ul class="wk-hist">${revs.map((r, i) => `<li>
+      <span class="wk-hist-radio"><input type="radio" name="wk-ra" value="${r.rev}" ${i === 1 ? 'checked' : ''} aria-label="예전 판 r${r.rev}"><input type="radio" name="wk-rb" value="${r.rev}" ${i === 0 ? 'checked' : ''} aria-label="새 판 r${r.rev}"></span>
+      <span class="wk-hist-time">${wikiTime(r.at)}</span>
+      <span class="wk-hist-links">(${wikiA('rev', [title, r.rev], '보기')} | <a href="#" onclick="event.preventDefault();wikiShowRawRev(${r.rev})">RAW</a>${r.rev > 1 ? ` | ${wikiA('diff', [title, r.rev - 1, r.rev], '비교')}` : ''}${canEdit && r.rev !== latest && r.action !== 'delete' && r.text ? ` | <a href="#" onclick="event.preventDefault();wikiRevert(${jsArg(title)}, ${r.rev})">되돌리기</a>` : ''})</span>
+      <b class="wk-hist-rev">r${r.rev}</b>${wikiActionTag(r)}${wikiDelta(r.delta)}
+      <span class="wk-hist-by">${esc(resolveAuthorName(r.byUid, r.by))}</span>
+      ${r.summary ? `<span class="wk-hist-sum">(${esc(r.summary)})</span>` : ''}
+    </li>`).join('')}</ul>`;
+}
+window.wikiCompareSelected = function() {
+  const a = +document.querySelector('input[name="wk-ra"]:checked')?.value, b = +document.querySelector('input[name="wk-rb"]:checked')?.value;
+  if (!a || !b || a === b) { alert('서로 다른 두 판을 골라주세요.'); return; }
+  wikiNav('diff', [_wikiHist.title, Math.min(a, b), Math.max(a, b)]);
+};
+async function wikiLoadRev(tok, title, rev) {
+  const box = document.getElementById('wk-async');
+  const page = wikiPages.get(title);
+  if (!box) return;
+  if (!page?.hid || !rev) { box.className = 'wk-dim'; box.textContent = '그 판을 찾을 수 없어요.'; return; }
+  let r;
+  try { const d = await getDoc(doc(db, 'wikiRevs', `${page.hid}_${rev}`)); r = d.exists() ? d.data() : null; } catch (e) { r = null; }
+  if (tok !== wikiRenderTok) return;
+  if (!r) { box.className = 'wk-dim'; box.textContent = '그 판을 찾을 수 없어요.'; return; }
+  const canEdit = !!currentUser && (page.protect !== 'admin' || isAdmin);
+  box.className = '';
+  box.innerHTML = `<div class="wk-note">📜 ${wikiTime(r.at)}에 ${esc(resolveAuthorName(r.byUid, r.by))}님이 저장한 <b>r${rev}</b> 판이에요${r.summary ? ` (${esc(r.summary)})` : ''}. 지금 판은 r${page.rev}이에요.
+      <div class="flex" style="gap:6px;flex-wrap:wrap;margin-top:6px">${page.deleted ? '' : `<button class="btn btn-sm" onclick="${wikiNavJs('w', [title])}">지금 판 보기</button>`}${rev !== page.rev ? `<button class="btn btn-sm" onclick="${wikiNavJs('diff', [title, rev, page.rev])}">지금 판과 비교</button>` : ''}${canEdit && rev !== page.rev && r.text ? `<button class="btn btn-sm btn-primary" onclick="wikiRevert(${jsArg(title)}, ${rev})">이 판으로 되돌리기</button>` : ''}<button class="btn btn-sm" onclick="wikiShowRaw(${jsArg(title)}, _wikiRevText)">RAW</button></div></div>
+    <div class="wk-doc" data-title="${esc(title)}">${r.text ? parseWiki(r.text, wikiParseOpts(title)).html : '<p class="wk-dim">(이 판은 비어 있어요 — 삭제된 판)</p>'}</div>`;
+  window._wikiRevText = r.text || '';
+}
+async function wikiLoadDiff(tok, title, a, b) {
+  const box = document.getElementById('wk-async');
+  const page = wikiPages.get(title);
+  if (!box) return;
+  if (!page?.hid || !a || !b) { box.className = 'wk-dim'; box.textContent = '비교할 판을 찾을 수 없어요.'; return; }
+  let ra = null, rb = null;
+  try {
+    const [da, db2] = await Promise.all([getDoc(doc(db, 'wikiRevs', `${page.hid}_${a}`)), getDoc(doc(db, 'wikiRevs', `${page.hid}_${b}`))]);
+    ra = da.exists() ? da.data() : null; rb = db2.exists() ? db2.data() : null;
+  } catch (e) {}
+  if (tok !== wikiRenderTok) return;
+  if (!ra || !rb) { box.className = 'wk-dim'; box.textContent = '비교할 판을 찾을 수 없어요.'; return; }
+  const ops = diffLines(ra.text || '', rb.text || '');
+  const st = diffStats(ops);
+  box.className = '';
+  box.innerHTML = `<div class="wk-diffhead"><span><b>r${a}</b> ${wikiTime(ra.at)} · ${esc(resolveAuthorName(ra.byUid, ra.by))}</span><i class="ti ti-arrow-right"></i><span><b>r${b}</b> ${wikiTime(rb.at)} · ${esc(resolveAuthorName(rb.byUid, rb.by))}</span><span class="wk-delta plus">+${st.add}줄</span><span class="wk-delta minus">−${st.del}줄</span></div>
+    ${b === a + 1 && rb.summary ? `<div class="wk-dim" style="margin-bottom:6px">편집 요약: ${esc(rb.summary)}</div>` : ''}
+    ${diffHtml(ops)}
+    <div class="flex" style="gap:6px;justify-content:space-between;margin-top:10px">${a > 1 && b === a + 1 ? `<button class="btn btn-sm" onclick="${wikiNavJs('diff', [title, a - 1, a])}">◀ 이전 변경</button>` : '<span></span>'}${b < page.rev && b === a + 1 ? `<button class="btn btn-sm" onclick="${wikiNavJs('diff', [title, b, b + 1])}">다음 변경 ▶</button>` : ''}</div>`;
+}
+window.wikiRevert = async function(title, rev) {
+  rev = +rev;
+  const page = wikiPages.get(title);
+  if (!page?.hid || !currentUser) return;
+  if (page.protect === 'admin' && !isAdmin) { alert('운영진만 편집할 수 있는 문서예요.'); return; }
+  if (!confirm(`r${rev} 판으로 되돌릴까요? (지금 판도 역사에 남아요)`)) return;
+  const d = await getDoc(doc(db, 'wikiRevs', `${page.hid}_${rev}`));
+  if (!d.exists()) { alert('그 판을 찾을 수 없어요.'); return; }
+  const r = d.data();
+  if (!r.text) { alert('비어 있는 판(삭제된 판)으로는 되돌릴 수 없어요.'); return; }
+  try { await wikiCommit(title, r.text, `r${rev}(으)로 되돌림`, page.rev, 'revert', { fromRev: rev }); }
+  catch (e) {
+    if (e.code === 'wiki-nochange') { toast('이미 그 판과 같은 내용이에요', 'info'); return; }
+    if (e.code === 'wiki-conflict') { toast('그새 문서가 바뀌었어요. 다시 해주세요', 'error'); return; }
+    throw e;
+  }
+  toast(`r${rev}(으)로 되돌렸어요`);
+  wikiNav('w', [title]);
+};
+
+// ── 최근 변경 · 내 기여 ──
+function wikiRcList(list) {
+  if (!list.length) return '<div class="wk-dim">아직 기록이 없어요.</div>';
+  const hidTitle = new Map();
+  wikiPages.forEach(p => { if (p.hid) hidTitle.set(p.hid, p.title); });
+  return `<ul class="wk-rc">${list.map(r => {
+    const t = hidTitle.get(r.hid) || r.title;
+    return `<li><span class="wk-rc-time" title="${wikiTime(r.at)}">${wikiAgo(r.at)}</span><span class="wk-rc-title">${wikiLinkHtml(t)}</span>
+      <span class="wk-hist-links">(${wikiA('history', [t], '역사')}${r.rev > 1 ? ` | ${wikiA('diff', [t, r.rev - 1, r.rev], '비교')}` : ''})</span>
+      ${wikiActionTag(r)}${wikiDelta(r.delta)}<span class="wk-hist-by">${esc(resolveAuthorName(r.byUid, r.by))}</span>${r.summary ? `<span class="wk-hist-sum">(${esc(r.summary)})</span>` : ''}</li>`;
+  }).join('')}</ul>`;
+}
+async function wikiLoadRecent(tok) {
+  const box = document.getElementById('wk-async');
+  if (!box) return;
+  try {
+    const snap = await getDocs(query(collection(db, 'wikiRevs'), orderBy('at', 'desc'), limit(150)));
+    if (tok !== wikiRenderTok) return;
+    _wikiRecent = snap.docs.map(d => d.data());
+  } catch (e) { if (tok === wikiRenderTok) { box.className = 'wk-note'; box.textContent = '불러오지 못했어요: ' + e.message; } return; }
+  wikiRenderRecent();
+}
+function wikiRenderRecent() {
+  const box = document.getElementById('wk-async');
+  if (!box) return;
+  const f = wikiRecentFilterKey;
+  const list = _wikiRecent.filter(r => f === 'all' || (f === 'edit' ? (!r.action || r.action === 'edit') : f === 'revert' ? (r.action === 'revert' || r.action === 'restore') : r.action === f));
+  box.className = '';
+  box.innerHTML = `<div class="wk-filters">${[['all', '전체'], ['create', '새 문서'], ['edit', '편집'], ['revert', '되돌림'], ['move', '이동'], ['delete', '삭제']].map(([k, l]) => `<button class="btn btn-sm${k === f ? ' is-active' : ''}" onclick="wikiRecentFilter('${k}')">${l}</button>`).join('')}</div>${wikiRcList(list)}`;
+}
+window.wikiRecentFilter = function(k) { wikiRecentFilterKey = k; wikiRenderRecent(); };
+async function wikiLoadMine(tok) {
+  const box = document.getElementById('wk-async');
+  if (!box) return;
+  if (!currentUser) { box.className = 'wk-dim'; box.textContent = '로그인하면 내가 편집한 기록을 볼 수 있어요.'; return; }
+  try {
+    const snap = await getDocs(query(collection(db, 'wikiRevs'), where('byUid', '==', currentUser.uid)));
+    if (tok !== wikiRenderTok) return;
+    const list = snap.docs.map(d => d.data()).sort((a, b) => (b.at?.seconds || 0) - (a.at?.seconds || 0));
+    const docsN = new Set(list.map(r => r.hid)).size, added = list.reduce((s, r) => s + Math.max(0, r.delta || 0), 0);
+    box.className = '';
+    box.innerHTML = `<div class="wk-note">✍️ 지금까지 <b>${list.length}</b>번 편집 · 문서 <b>${docsN}</b>개 · 보탠 글자 <b>${added.toLocaleString()}</b>자</div>${wikiRcList(list.slice(0, 300))}`;
+  } catch (e) { if (tok === wikiRenderTok) { box.className = 'wk-note'; box.textContent = '불러오지 못했어요: ' + e.message; } }
+}
+
+// ── 토론 ──
+function wikiThreadBadge(t) { return t.status === 'closed' ? '<span class="wk-tag wk-tag-delete">닫힘</span>' : '<span class="wk-tag wk-tag-create">진행 중</span>'; }
+function wikiRecentDiscHtml() {
+  const list = [...wikiThreads].sort((a, b) => (b.lastAt?.seconds || 0) - (a.lastAt?.seconds || 0)).slice(0, 100);
+  return `<div class="wk-page"><h1 class="wk-title">💬 최근 토론</h1>${list.length ? `<ul class="wk-rc">${list.map(t => `<li><span class="wk-rc-time">${wikiAgo(t.lastAt)}</span>${wikiA('thread', [t.id], `<b>${esc(t.topic)}</b>`)} <span class="wk-dim">— ${esc(wikiHidTitle(t.hid) || t.title || '')}</span> ${wikiThreadBadge(t)} <span class="wk-dim">댓글 ${t.count || 0}</span></li>`).join('')}</ul>` : '<div class="wk-dim">아직 토론이 없어요. 문서의 "토론" 버튼으로 주제를 열 수 있어요.</div>'}</div>`;
+}
+function wikiDiscussHtml(title) {
+  const page = wikiPages.get(title);
+  if (!page) return wikiShell(title, '토론', '<div class="wk-missing"><p>문서를 먼저 만들어야 토론을 열 수 있어요.</p></div>', 'discuss');
+  const list = wikiThreads.filter(t => t.hid === page.hid).sort((a, b) => (b.lastAt?.seconds || 0) - (a.lastAt?.seconds || 0));
+  const open = list.filter(t => t.status !== 'closed'), closed = list.filter(t => t.status === 'closed');
+  const item = t => `<li>${wikiA('thread', [t.id], esc(t.topic))} ${wikiThreadBadge(t)} <span class="wk-dim">댓글 ${t.count || 0} · ${wikiAgo(t.lastAt)} · ${esc(resolveAuthorName(t.createdByUid, t.createdBy))}</span></li>`;
+  return wikiShell(title, '토론', `<div class="wk-disc-top"><button class="btn btn-primary btn-sm" onclick="wikiNewThread(${jsArg(title)})"><i class="ti ti-plus"></i> 새 토론 주제</button><span class="wk-dim">문서 내용을 두고 의견이 갈리면 여기서 이야기해요.</span></div>
+    <div class="wk-box2"><b>진행 중인 토론 ${open.length}개</b>${open.length ? `<ul class="wk-tlist">${open.map(item).join('')}</ul>` : '<div class="wk-dim">없어요</div>'}</div>
+    ${closed.length ? `<div class="wk-box2"><b>닫힌 토론 ${closed.length}개</b><ul class="wk-tlist">${closed.map(item).join('')}</ul></div>` : ''}`, 'discuss');
+}
+window.wikiNewThread = function(title) {
+  if (!currentUser) return requireLogin();
+  openModal(`<div class="modal-title">💬 새 토론 — ${wikiTitleHtml(title)}</div>
+    <div class="form-group"><label>주제</label><input id="wk-th-topic" type="text" maxlength="80" placeholder="예: 개요 문단 내용 정정 제안" autofocus></div>
+    <div class="form-group"><label>첫 댓글</label><textarea id="wk-th-text" rows="5" maxlength="3000" placeholder="하고 싶은 이야기를 적어주세요. 위키 문법도 쓸 수 있어요."></textarea></div>
+    <div class="flex" style="justify-content:flex-end;gap:6px"><button class="btn" onclick="closeModal()">취소</button><button class="btn btn-primary" onclick="wikiStartThread(${jsArg(title)})">토론 시작</button></div>`);
+};
+window.wikiStartThread = async function(title) {
+  const topic = (document.getElementById('wk-th-topic')?.value || '').trim(), text = (document.getElementById('wk-th-text')?.value || '').trim();
+  if (!topic) { alert('주제를 적어주세요.'); return; }
+  if (!text) { alert('첫 댓글을 적어주세요.'); return; }
+  const page = wikiPages.get(title);
+  if (!page?.hid) { alert('문서를 찾을 수 없어요.'); return; }
+  const by = authorDisplayName(), byUid = currentUser.uid;
+  const tref = await addDoc(collection(db, 'wikiThreads'), { hid: page.hid, title, topic: topic.slice(0, 80), status: 'open', createdAt: serverTimestamp(), createdBy: by, createdByUid: byUid, lastAt: serverTimestamp(), count: 1 });
+  await setDoc(doc(db, 'wikiComments', `${tref.id}_1`), { threadId: tref.id, num: 1, text: text.slice(0, 3000), by, byUid, at: serverTimestamp() });
+  closeModal();
+  toast('토론을 열었어요');
+  setTimeout(() => wikiNav('thread', [tref.id]), 80);
+};
+function wikiThreadHtml(id) {
+  return `<div class="wk-page wk-thread"><div id="wk-th-head">${wikiThreadHeadHtml(id)}</div><div id="wk-cmts" class="wk-loading">댓글 불러오는 중...</div><div id="wk-th-reply"></div></div>`;
+}
+function wikiThreadHeadHtml(id) {
+  const t = wikiThreads.find(x => x.id === id);
+  if (!t) return '<div class="wk-dim">토론을 찾을 수 없어요.</div>';
+  const title = wikiHidTitle(t.hid) || t.title;
+  return `<div class="wk-crumbs">${wikiA('discuss', [title], `${wikiTitleHtml(title)} 토론 목록`)}</div>
+    <h1 class="wk-title">${esc(t.topic)} ${wikiThreadBadge(t)}</h1>
+    <div class="wk-meta"><span>${esc(resolveAuthorName(t.createdByUid, t.createdBy))}님이 ${wikiTime(t.createdAt)}에 시작</span><span>댓글 ${t.count || 0}</span>${wikiA('w', [title], '📄 문서 보기')}${isAdmin ? `<a href="#" onclick="event.preventDefault();wikiSetThreadStatus(${jsArg(id)},'${t.status === 'closed' ? 'open' : 'closed'}')">${t.status === 'closed' ? '🔓 다시 열기' : '🔒 토론 닫기'}</a>` : ''}</div>`;
+}
+function wikiRenderThreadHead() {
+  const id = wikiRoute.args[0] || '';
+  const h = document.getElementById('wk-th-head');
+  if (h) h.innerHTML = wikiThreadHeadHtml(id);
+  wikiRenderReplyBox(id);
+}
+function wikiRenderReplyBox(id) {
+  const box = document.getElementById('wk-th-reply');
+  if (!box) return;
+  const t = wikiThreads.find(x => x.id === id);
+  if (!t) { box.innerHTML = ''; return; }
+  if (t.status === 'closed') { box.innerHTML = '<div class="wk-note">닫힌 토론이라 댓글을 달 수 없어요.</div>'; return; }
+  if (!currentUser) { box.innerHTML = '<div class="wk-note">댓글을 달려면 로그인해주세요.</div>'; return; }
+  if (box.querySelector('textarea')) return; // 쓰던 댓글 유지
+  box.innerHTML = `<div class="wk-reply"><textarea id="wk-reply-text" rows="4" maxlength="3000" placeholder="댓글 (#2 처럼 쓰면 2번 댓글로 링크돼요)"></textarea><div class="flex" style="justify-content:flex-end;margin-top:6px"><button class="btn btn-primary" onclick="wikiAddComment(${jsArg(id)})"><i class="ti ti-send"></i> 댓글 달기</button></div></div>`;
+}
+function wikiCommentBody(text, title) {
+  // 댓글 속 "#2" → 2번 댓글로 가는 링크
+  const src = String(text || '').replace(/(^|[\s(])#(\d{1,4})(?=$|[\s.,!?)])/gm, '$1[[#cmt-$2|#$2]]');
+  return parseWiki(src, wikiParseOpts(title)).html;
+}
+function wikiMountThread(id) {
+  wikiRenderReplyBox(id);
+  if (wikiCommentUnsub) wikiCommentUnsub();
+  wikiCommentUnsub = onSnapshot(query(collection(db, 'wikiComments'), where('threadId', '==', id)), snap => {
+    const box = document.getElementById('wk-cmts');
+    if (!box) return;
+    const list = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.num - b.num);
+    const t = wikiThreads.find(x => x.id === id);
+    const title = t ? (wikiHidTitle(t.hid) || t.title) : '';
+    box.className = '';
+    box.innerHTML = list.map(c => {
+      const hidden = c.hidden && !isAdmin;
+      return `<div class="wk-cmt${t && c.byUid === t.createdByUid ? ' is-op' : ''}${c.hidden ? ' is-hidden' : ''}" id="wk-cmt-${c.num}">
+        <div class="wk-cmt-h"><a href="#" data-goto="cmt-${c.num}">#${c.num}</a> <b>${esc(resolveAuthorName(c.byUid, c.by))}</b>${t && c.byUid === t.createdByUid ? ' <span class="wk-tag">발제</span>' : ''} <span class="wk-dim">${wikiTime(c.at)}</span>${isAdmin ? ` <a href="#" class="wk-cmt-adm" onclick="event.preventDefault();wikiHideComment(${jsArg(c.id)}, ${c.hidden ? 'false' : 'true'})">${c.hidden ? '숨김 풀기' : '숨기기'}</a>` : ''}</div>
+        <div class="wk-cmt-b wk-doc" data-title="${esc(title)}">${hidden ? '<span class="wk-dim">[운영진이 숨긴 댓글이에요]</span>' : wikiCommentBody(c.text, title)}</div></div>`;
+    }).join('') || '<div class="wk-dim">댓글이 없어요.</div>';
+  }, e => { const box = document.getElementById('wk-cmts'); if (box) { box.className = 'wk-note'; box.textContent = '댓글을 불러오지 못했어요: ' + e.message; } });
+}
+window.wikiAddComment = async function(id) {
+  const ta = document.getElementById('wk-reply-text');
+  const text = (ta?.value || '').trim();
+  if (!text) { alert('댓글을 적어주세요.'); return; }
+  if (!currentUser) return requireLogin();
+  const by = authorDisplayName(), byUid = currentUser.uid, tref = doc(db, 'wikiThreads', id);
+  await runTransaction(db, async tx => {
+    const s = await tx.get(tref);
+    if (!s.exists()) throw new Error('토론을 찾을 수 없어요');
+    const t = s.data();
+    if (t.status === 'closed') throw new Error('닫힌 토론이에요');
+    const n = (t.count || 0) + 1;
+    tx.set(doc(db, 'wikiComments', `${id}_${n}`), { threadId: id, num: n, text: text.slice(0, 3000), by, byUid, at: serverTimestamp() });
+    tx.update(tref, { count: n, lastAt: serverTimestamp() });
+  });
+  if (ta) ta.value = '';
+  toast('댓글을 달았어요');
+};
+window.wikiSetThreadStatus = async function(id, st) {
+  if (!isAdmin) return;
+  await updateDoc(doc(db, 'wikiThreads', id), { status: st });
+  toast(st === 'closed' ? '토론을 닫았어요' : '토론을 다시 열었어요', 'info');
+};
+window.wikiHideComment = async function(cid, hide) {
+  if (!isAdmin) return;
+  await updateDoc(doc(db, 'wikiComments', cid), { hidden: !!hide, hiddenBy: hide ? authorDisplayName() : '' });
+};
+
+// ── 특수 기능 ──
+function wikiSpecialHtml(name) {
+  if (!name) return `<div class="wk-page"><h1 class="wk-title">🧰 특수 기능</h1><div class="wk-spgrid">${WIKI_SPECIALS.map(([k, ic, l, d]) => `<a href="#" class="wk-sp" onclick="event.preventDefault();${k === 'random' ? 'wikiRandom()' : k === 'help' ? wikiNavJs('w', [WIKI_HELP]) : wikiNavJs('special', [k])}"><span class="wk-sp-i">${ic}</span><b>${l}</b><small>${d}</small></a>`).join('')}</div></div>`;
+  if (name === 'random') { setTimeout(wikiRandom, 0); return '<div class="wk-loading">랜덤 문서 고르는 중...</div>'; }
+  const live = [...wikiPages.values()].filter(p => !p.deleted);
+  const content = live.filter(p => !p.redirect);
+  const info = WIKI_SPECIALS.find(x => x[0] === name);
+  const wrap = (body, count) => `<div class="wk-page"><div class="wk-crumbs">${wikiA('special', [], '특수 기능')}</div><h1 class="wk-title">${info ? info[1] + ' ' + info[2] : esc(name)}${count != null ? ` <small class="wk-sub">${count}개</small>` : ''}</h1>${info ? `<div class="wk-dim" style="margin-bottom:10px">${info[3]}</div>` : ''}${body}</div>`;
+  const rows = (arr, fmt) => arr.length ? `<ul class="wk-tlist">${arr.map(fmt).join('')}</ul>` : '<div class="wk-dim">해당하는 문서가 없어요.</div>';
+  const byTime = (a, b) => (a.updatedAt?.seconds || 0) - (b.updatedAt?.seconds || 0);
+  switch (name) {
+    case 'all': {
+      const groups = [['', '일반 문서'], ['틀', '틀'], ['분류', '분류'], ['키쿠위키', '키쿠위키'], ['사용자', '사용자']];
+      return wrap(groups.map(([ns, label]) => { const ts = live.filter(p => wikiNs(p.title) === ns).map(p => p.title); return ts.length ? `<div class="wk-catlist-h">${label} ${ts.length}개</div>${wikiIndexGroups(ts)}` : ''; }).join('') || '<div class="wk-dim">아직 문서가 없어요.</div>', live.length);
+    }
+    case 'cats': {
+      const m = new Map();
+      live.forEach(p => (p.categories || []).forEach(c => m.set(c, (m.get(c) || 0) + 1)));
+      live.filter(p => wikiNs(p.title) === '분류').forEach(p => { const c = p.title.slice(3); if (!m.has(c)) m.set(c, 0); });
+      const arr = [...m.entries()].sort((a, b) => b[1] - a[1] || wikiKo(a[0], b[0]));
+      return wrap(rows(arr, ([c, n]) => `<li>${wikiLinkHtml('분류:' + c, esc(c))} <span class="wk-dim">${n}개</span></li>`), arr.length);
+    }
+    case 'wanted': {
+      const m = new Map();
+      live.forEach(p => new Set(p.links || []).forEach(t => { if (!wikiExists(t)) { if (!m.has(t)) m.set(t, []); m.get(t).push(p.title); } }));
+      const arr = [...m.entries()].sort((a, b) => b[1].length - a[1].length || wikiKo(a[0], b[0]));
+      return wrap(rows(arr, ([t, from]) => `<li>${wikiLinkHtml(t)} <span class="wk-dim">${from.length}개 문서에서 링크 — ${from.slice(0, 3).map(esc).join(', ')}${from.length > 3 ? ' …' : ''}</span></li>`), arr.length);
+    }
+    case 'orphan': {
+      const linked = new Set();
+      live.forEach(p => { (p.links || []).forEach(t => linked.add(t)); (p.includes || []).forEach(t => linked.add(t)); if (p.redirect) linked.add(p.redirect); });
+      const arr = content.filter(p => !linked.has(p.title) && !wikiNs(p.title)).map(p => p.title).sort(wikiKo);
+      return wrap(rows(arr, t => `<li>${wikiLinkHtml(t)}</li>`), arr.length);
+    }
+    case 'uncat': {
+      const arr = content.filter(p => !(p.categories || []).length && !wikiNs(p.title)).map(p => p.title).sort(wikiKo);
+      return wrap(rows(arr, t => `<li>${wikiLinkHtml(t)}</li>`), arr.length);
+    }
+    case 'old': return wrap(rows([...content].sort(byTime).slice(0, 100), p => `<li>${wikiLinkHtml(p.title)} <span class="wk-dim">${wikiTime(p.updatedAt)}</span></li>`));
+    case 'short': return wrap(rows([...content].sort((a, b) => (a.size || 0) - (b.size || 0)).slice(0, 100), p => `<li>${wikiLinkHtml(p.title)} <span class="wk-dim">${(p.size || 0).toLocaleString()}자</span></li>`));
+    case 'long': return wrap(rows([...content].sort((a, b) => (b.size || 0) - (a.size || 0)).slice(0, 100), p => `<li>${wikiLinkHtml(p.title)} <span class="wk-dim">${(p.size || 0).toLocaleString()}자</span></li>`));
+    case 'members': {
+      const list = sortMembersByName(members.filter(m => m.name));
+      const has = list.filter(m => wikiGet(m.name) || wikiAliasTarget(m.name)).length;
+      return wrap(`<div class="wk-note">회원 ${list.length}명 중 <b>${has}</b>명이 문서가 있어요. 빨간 이름을 누르면 회원 문서 틀로 바로 쓸 수 있어요.</div>` + rows(list, m => { const p = wikiGet(m.name); return `<li>${wikiLinkHtml(m.name)} <span class="wk-dim">${p ? `r${p.rev} · ${(p.size || 0).toLocaleString()}자 · ${wikiAgo(p.updatedAt)}` : '문서 없음'}</span></li>`; }), list.length);
+    }
+    case 'templates': {
+      const arr = live.filter(p => wikiNs(p.title) === '틀').map(p => p.title).sort(wikiKo);
+      return wrap(rows(arr, t => `<li>${wikiLinkHtml(t)} <span class="wk-dim">${wikiBacklinks(t).incl.length}개 문서에서 사용</span></li>`), arr.length);
+    }
+    case 'redirects': {
+      const arr = live.filter(p => p.redirect).sort((a, b) => wikiKo(a.title, b.title));
+      return wrap(rows(arr, p => `<li><a href="#" data-wl-raw="${esc(p.title)}">${esc(p.title)}</a> → ${wikiLinkHtml(p.redirect)}</li>`), arr.length);
+    }
+    case 'mine': return wrap('<div id="wk-async" class="wk-loading">불러오는 중...</div>');
+  }
+  return wrap('<div class="wk-dim">없는 특수 기능이에요.</div>');
+}
+window.wikiRandom = function() {
+  const arr = [...wikiPages.values()].filter(p => !p.deleted && !p.redirect && !wikiNs(p.title));
+  if (!arr.length) { toast('아직 문서가 없어요', 'info'); return; }
+  const cur = wikiRoute.a === 'w' ? wikiRoute.args[0] : '';
+  let p = arr[Math.floor(Math.random() * arr.length)];
+  if (arr.length > 1 && p.title === cur) p = arr.find(x => x.title !== cur);
+  wikiNav('w', [p.title], { replace: wikiRoute.a === 'special' && wikiRoute.args[0] === 'random' });
+};
+window.wikiNewDoc = function() {
+  if (!currentUser) return requireLogin();
+  const t = normTitle(prompt('새 문서 이름을 적어주세요\n(예: 사탕, 2026-11-28 정모, 틀:회원)', wikiSearchQ.trim()) || '');
+  if (!t) return;
+  const err = titleError(t);
+  if (err) { alert(err); return; }
+  if (wikiGet(t)) { toast('이미 있는 문서라 그 문서로 갈게요', 'info'); wikiNav('w', [t]); return; }
+  wikiNav('edit', [t]);
+};
+
+// ── 문서 안 클릭 (링크·각주·문단 접기·문단 편집) ──
+function wikiReveal(el) {
+  let p = el.closest('.wk-sec.is-folded');
+  while (p) { p.classList.remove('is-folded'); p.previousElementSibling?.classList.remove('is-folded'); p = p.parentElement?.closest('.wk-sec.is-folded'); }
+  const det = el.closest('details');
+  if (det) det.open = true;
+}
+function wikiScrollTo(anchor, root) {
+  root = root || document.querySelector('#wk-main .wk-doc');
+  if (!anchor) return false;
+  let el = null;
+  const cm = /^cmt-(\d+)$/.exec(anchor);
+  if (cm) el = document.getElementById('wk-cmt-' + cm[1]);
+  else if (root) {
+    if (anchor === 'toc') el = root.querySelector('.wk-toc');
+    else if (/^s-[\d.]+$/.test(anchor)) el = root.querySelector(`[data-sec="${anchor.slice(2)}"]`);
+    if (!el) el = root.querySelector(`[data-anchor="${CSS.escape(anchor)}"]`) || [...root.querySelectorAll('.wk-h')].find(h => h.dataset.htext === anchor);
+  }
+  if (!el) return false;
+  wikiReveal(el);
+  el.scrollIntoView({ behavior: 'smooth', block: cm ? 'center' : 'start' });
+  if (cm) { el.classList.add('is-flash'); setTimeout(() => el.classList.remove('is-flash'), 1400); }
+  return true;
+}
+function wikiShowFootnote(a) {
+  document.querySelectorAll('.wk-fn-pop').forEach(x => x.remove());
+  const id = a.dataset.fn, sel = `.wk-fn[data-fn-id="${CSS.escape(id)}"] .wk-fn-body`;
+  const body = (a.closest('.wk-doc') || document).querySelector(sel) || document.querySelector(sel);
+  const pop = document.createElement('div');
+  pop.className = 'wk-fn-pop';
+  pop.innerHTML = `<div class="wk-fn-pop-h"><b>각주 ${esc(a.textContent)}</b><button type="button" aria-label="닫기">×</button></div><div class="wk-doc">${body ? body.innerHTML : '(내용 없음)'}</div>`;
+  document.body.appendChild(pop);
+  const r = a.getBoundingClientRect(), w = Math.min(340, window.innerWidth - 24);
+  pop.style.width = w + 'px';
+  pop.style.left = Math.min(Math.max(12, r.left + r.width / 2 - w / 2), window.innerWidth - w - 12) + 'px';
+  const h = pop.offsetHeight;
+  pop.style.top = (r.bottom + 8 + h < window.innerHeight ? r.bottom + 8 : Math.max(8, r.top - h - 8)) + 'px';
+  const close = () => { pop.remove(); document.removeEventListener('pointerdown', onDown, true); window.removeEventListener('scroll', close); };
+  const onDown = ev => { if (!pop.contains(ev.target) && ev.target !== a) close(); };
+  pop.querySelector('button').onclick = close;
+  setTimeout(() => { document.addEventListener('pointerdown', onDown, true); window.addEventListener('scroll', close, { passive: true }); }, 0);
+}
+function wikiImageView(src) {
+  openModal(`<div style="text-align:center"><img src="${esc(src)}" style="max-width:100%;max-height:78vh;border-radius:var(--radius)" alt=""></div><div class="flex" style="justify-content:flex-end;margin-top:10px"><button class="btn" onclick="closeModal()">닫기</button></div>`, 'lg');
+}
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (!(t instanceof Element) || !t.closest('.wk-wrap, .wk-doc, .wk-fn-pop')) return;
+  const inModal = !!t.closest('#modal-content');
+  const go = fn => { if (inModal) { closeModal(); setTimeout(fn, 80); } else fn(); };
+  const fnA = t.closest('a[data-fn]');
+  if (fnA) { e.preventDefault(); wikiShowFootnote(fnA); return; }
+  const fb = t.closest('a[data-fnback]');
+  if (fb) {
+    e.preventDefault();
+    const ref2 = (fb.closest('.wk-doc') || document).querySelector(`a[data-fn="${CSS.escape(fb.dataset.fnback)}"]`);
+    if (ref2) { wikiReveal(ref2); ref2.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    return;
+  }
+  const wl = t.closest('a[data-wl]');
+  if (wl) {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return; // 새 탭으로 열기는 그대로
+    e.preventDefault();
+    const title = wl.dataset.wl, anchor = wl.dataset.wa || '';
+    // 나무위키처럼 빨간 링크(없는 문서)는 누르면 바로 새 문서 편집
+    const red = wl.classList.contains('wk-red') && !!currentUser && !titleError(title) && !wikiPages.get(title);
+    document.querySelectorAll('.wk-fn-pop').forEach(x => x.remove());
+    go(() => { wikiPendingAnchor = anchor; wikiNav(red ? 'edit' : 'w', [title]); });
+    return;
+  }
+  const raw = t.closest('a[data-wl-raw]');
+  if (raw) { e.preventDefault(); go(() => wikiNav('w', [raw.dataset.wlRaw, '', '1'])); return; }
+  const gt = t.closest('a[data-goto]');
+  if (gt) { e.preventDefault(); wikiScrollTo(gt.dataset.goto, gt.closest('.wk-doc')); return; }
+  const se = t.closest('a[data-sec-edit]');
+  if (se) { e.preventDefault(); const title = se.closest('.wk-doc')?.dataset.title; if (title) go(() => wikiNav('edit', [title, se.dataset.secEdit])); return; }
+  const pr = t.closest('a[data-profile]');
+  if (pr) { e.preventDefault(); go(() => { if (!wikiLeaveOk()) return; switchTab('profile'); openProfile(pr.dataset.profile); }); return; }
+  const img = t.closest('img.wk-img');
+  if (img && !t.closest('a')) { wikiImageView(img.src); return; }
+  const h = t.closest('.wk-h');
+  if (h && !t.closest('a')) {
+    h.classList.toggle('is-folded');
+    const sec = h.nextElementSibling;
+    if (sec?.classList.contains('wk-sec')) sec.classList.toggle('is-folded', h.classList.contains('is-folded'));
+    return;
+  }
+  if (t.closest('a[href="#"]')) e.preventDefault();
+});
+
 // ── 공통 UI ───────────────────────────────────────────────────────
 // 탭 이동: 주소 끝(#members 등)에 현재 탭을 남겨서 새로고침해도 그 탭이 유지되고,
 // 휴대폰 뒤로가기로 이전 탭으로 돌아갈 수 있게 함.
 window.switchTab = function(tab, opts = {}) {
   if (!TABS.includes(tab)) tab = 'dashboard';
+  // 위키 편집 중에 다른 탭을 누르면 한 번 물어봄 (뒤로가기는 막을 수 없어서 쓰던 글은 임시 저장)
+  if (currentTab === 'wiki' && tab !== 'wiki' && !opts.fromHistory && !wikiLeaveOk()) return;
   if (tab !== 'playground' && _quizPlayer) { try { _quizPlayer.stopVideo(); } catch (e) {} }
   const changed = tab !== currentTab;
   currentTab = tab;
@@ -6458,8 +7932,10 @@ window.switchTab = function(tab, opts = {}) {
   document.querySelectorAll('.section').forEach(s=>s.classList.remove('active'));
   const sec = document.getElementById('sec-'+tab);
   if (sec) { void sec.offsetWidth; sec.classList.add('active'); }
-  if (!opts.fromHistory && location.hash.slice(1) !== tab) {
-    try { history[changed ? 'pushState' : 'replaceState']({tab}, '', '#' + tab); } catch(e) {}
+  // 위키는 주소 끝에 보고 있는 문서까지 남김 (#wiki/w/문서이름)
+  const hash = tab === 'wiki' && opts.wikiHash ? opts.wikiHash : tab;
+  if (!opts.fromHistory && location.hash.slice(1) !== hash) {
+    try { history[(changed || tab === 'wiki') ? 'pushState' : 'replaceState']({tab}, '', '#' + hash); } catch(e) {}
   }
   if (changed) window.scrollTo(0, 0);
   // 모바일 하단 탭바에서 선택한 탭이 화면 밖에 있으면 보이도록 스크롤
@@ -6472,13 +7948,17 @@ window.switchTab = function(tab, opts = {}) {
   if(tab==='settlement') renderSettlementList();
   if(tab==='playground') renderPlayground();
   if(tab==='notice') { markNoticesSeen(); updateNoticeDot(); }
+  if(tab==='wiki') wikiOnTab();
 };
 
 // 주소 끝(#...)에서 탭 이름 읽기 (잘린 링크처럼 잘못된 % 표기가 있어도 오류 없이)
 function hashTab() {
   const raw = location.hash.slice(1);
+  if (raw === 'wiki' || raw.startsWith('wiki/')) return 'wiki'; // 위키 문서 주소는 위키 쪽에서 따로 읽음
   try { return decodeURIComponent(raw); } catch(e) { return raw; }
 }
+// 지금 화면을 나타내는 주소 (위키면 보고 있는 문서까지)
+function tabHash() { return currentTab === 'wiki' ? wikiCurrentHash : currentTab; }
 function restoreTabFromHash() {
   const t = hashTab();
   if (TABS.includes(t) && t !== currentTab) switchTab(t, {fromHistory: true});
@@ -6506,7 +7986,7 @@ window.addEventListener('popstate', () => {
   if (document.getElementById('kk-ceremony')) {
     const hadOverlayEntry = overlayHistory;
     overlayHistory = false;
-    if (!hadOverlayEntry) { try { history.pushState({tab: currentTab}, '', '#' + currentTab); } catch(e) {} }
+    if (!hadOverlayEntry) { try { history.pushState({tab: currentTab}, '', '#' + tabHash()); } catch(e) {} }
     closeAwardsCeremony({fromHistory: true});
     return;
   }
@@ -6517,7 +7997,7 @@ window.addEventListener('popstate', () => {
     const hadOverlayEntry = overlayHistory;
     overlayHistory = false;
     // 팝업용 기록이 아니라 이전 탭 기록이 빠진 경우엔 지금 탭 기록을 되돌려 놓음
-    if (!hadOverlayEntry) { try { history.pushState({tab: currentTab}, '', '#' + currentTab); } catch(e) {} }
+    if (!hadOverlayEntry) { try { history.pushState({tab: currentTab}, '', '#' + tabHash()); } catch(e) {} }
     if (lightbox) closeLightbox({fromHistory: true});
     else if (!closeModal({fromHistory: true})) pushOverlayHistory(); // 닫기를 취소하면 기록 복구
     return;
@@ -7545,7 +9025,8 @@ function initTheme(){
 // 저장·삭제 버튼 중복 클릭 방지 (처리 중에는 버튼에 로딩 표시)
 ['addNotice','editNotice','addPost','editPost','addComment','addMember','editMember','saveAliases','saveAliasManager',
  'addBung','editBung','deleteBung','deleteMember','saveSettlement','submitRollingMessage','addPlaylistSong',
- 'requestProfileLink','saveMyProfile','saveRole','doReset','markGhostCycleDone','undoGhostCycleDone'].forEach(guardAction);
+ 'requestProfileLink','saveMyProfile','saveRole','doReset','markGhostCycleDone','undoGhostCycleDone',
+ 'wikiSave','wikiStartThread','wikiAddComment','wikiRevert','wikiMove','wikiDelete','wikiSetAcl','wikiConflictOverwrite','wikiUploadImage'].forEach(guardAction);
 
 // ── 홈 화면에 앱으로 설치 (PWA) ─────────────────────────────────────────
 let _installPrompt = null;
